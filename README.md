@@ -74,7 +74,7 @@ compare, protect and more. Run it without anything to see the list.
 ## Say thank you
 
 Papermoth is free, and every part of it works whether you pay or not. If it's useful to you, you can
-**[pay what you like for it by card](https://buy.stripe.com/eVq5kE3hqc3ggz95866g800)**. The payment page is run by Stripe
+**[pay what you like for it by card](https://buy.stripe.com/7sY9AU05e2sGfv57ge6g801)**. The payment page is run by Stripe
 and shows the name Taleform, so you know you are in the right place.
 
 Or with crypto. Please send only the coins named, on the network named; anything else may be lost.
