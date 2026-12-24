@@ -6,6 +6,8 @@ A free PDF editor for Mac, Windows, Linux and the browser that works the way Acr
 menus and on small toolbars, nothing between you and the page. No account, no subscription, no cloud, no adverts.
 It never needs the internet, and your files stay on your computer.
 
+**[Download Papermoth](https://github.com/CosmicSharts/Papermoth/releases/latest)** for Mac, Windows, Linux or the browser.
+
 ![The classic look](pictures/classic.png)
 
 Change the words and pictures on a page, fill in and make forms, sign, comment, combine, compare, redact, scan
