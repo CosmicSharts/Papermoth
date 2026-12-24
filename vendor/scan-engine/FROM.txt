@@ -1,0 +1,1 @@
+Simple Scan c523a5b40ec6c29fb1f70aff1450c5fb6e919e1f, 2026-12-24: The finding test leaves the real scanners of a computer alone

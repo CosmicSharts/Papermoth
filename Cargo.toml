@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["core", "app", "cli"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+hayro = "0.10"
+hayro-syntax = "0.10"
+hayro-interpret = "0.10"
+hayro-font = "0.6"
+kurbo = "0.13"
+rustc-hash = "2"
+smallvec = "1"
+
+# The drawing engine is hayro (MIT/Apache, by Laurenz Stampfl), copied into `vendor` with small
+# changes marked "Papermoth:" so that edits can be laid over a file and shown at once.
+[patch.crates-io]
+hayro = { path = "vendor/hayro" }
+hayro-syntax = { path = "vendor/hayro-syntax" }
+hayro-interpret = { path = "vendor/hayro-interpret" }
+hayro-font = { path = "vendor/hayro-font" }
+
+[profile.dev]
+opt-level = 1
+debug = 1
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"
+
+# Quick builds with nearly the speed of a release, for working on the code.
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+strip = false
+debug = 1

@@ -1,0 +1,53 @@
+[package]
+name = "scan-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Finds scanners, scans, cleans up pages and reads their text. No window code."
+
+[features]
+# What only the pretend scanner of the tests needs.
+pretend = ["dep:libloading"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+png = "0.18"
+zune-jpeg = "0.5"
+zune-core = "0.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+libloading = "0.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+libloading = { version = "0.8", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-future = "0.3"
+windows-core = "0.62"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Devices_ImageAcquisition",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+]

@@ -1,0 +1,58 @@
+[package]
+name = "papermoth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read, edit, sign and combine PDF files"
+
+[lib]
+name = "papermoth_app"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "papermoth"
+path = "src/main.rs"
+
+[dependencies]
+papermoth-core = { path = "../core" }
+kurbo = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+egui = { version = "0.38.1", default-features = false }
+web-time = "1"
+scan-engine = { path = "../vendor/scan-engine" }
+scan-save = { path = "../vendor/scan-save" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustls-native-certs = "0.8.5"
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "x11", "wayland", "accesskit", "system_fonts", "clipboard", "links"] }
+memmap2 = "0.9"
+rfd = "0.18"
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = "0.22"
+winit = { version = "0.30", default-features = false }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSRange", "NSString", "NSURL"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Storage_Xps", "Win32_System_LibraryLoader", "Win32_System_Mapi", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Media_Speech", "Win32_System_Com"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The page is painted by the program itself, so the browser needs only plain WebGL to show it.
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "links"] }
+rfd = "0.18"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCollection", "HtmlAnchorElement", "HtmlCanvasElement", "HtmlIFrameElement", "HtmlInputElement", "Blob", "BlobPropertyBag", "Url", "Storage", "Navigator", "Clipboard", "File", "FileList", "Event", "Node", "Location", "CssStyleDeclaration", "SpeechSynthesis", "SpeechSynthesisEvent", "SpeechSynthesisUtterance", "SpeechSynthesisVoice", "BeforeUnloadEvent"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+libc = "0.2"
+pretend-scanner = { path = "../vendor/scan-pretend" }

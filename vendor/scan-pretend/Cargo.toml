@@ -1,0 +1,9 @@
+[package]
+name = "pretend-scanner"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "A scanner that does not exist, with the odd habits of real ones, for tests"
+
+[dependencies]
+scan-engine = { path = "../scan-engine", features = ["pretend"] }

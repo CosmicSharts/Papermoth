@@ -1,0 +1,16 @@
+[package]
+name = "papermoth-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Work on PDF files from the command line, with the engine of Papermoth"
+
+[[bin]]
+name = "papermoth-cli"
+path = "src/main.rs"
+
+[dependencies]
+papermoth-core = { path = "../core" }
+
+[dev-dependencies]
+kurbo = { workspace = true }

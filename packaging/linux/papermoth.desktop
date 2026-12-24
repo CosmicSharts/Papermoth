@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Papermoth
+GenericName=PDF Editor
+Comment=Read, edit, sign and combine PDF files
+Exec=papermoth %F
+Icon=papermoth
+Terminal=false
+Categories=Office;Viewer;Graphics;Scanning;
+MimeType=application/pdf;
+Keywords=pdf;sign;merge;form;scan;ocr;redact;
+StartupWMClass=papermoth
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=papermoth --new-window
