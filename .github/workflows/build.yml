@@ -121,6 +121,17 @@ jobs:
           import -window root "$RUNNER_TEMP/window.png"
           cat "$RUNNER_TEMP/window.txt"
           kill -0 $p
+      - name: Installed and opening PDFs
+        run: |
+          sudo apt-get install -qy xdg-utils desktop-file-utils
+          cd papermoth-*-linux*/
+          ./install.sh
+          desktop-file-validate ~/.local/share/applications/papermoth.desktop
+          xdg-mime default papermoth.desktop application/pdf
+          for desktop in "" KDE GNOME; do
+            opens=$(XDG_CURRENT_DESKTOP=$desktop xdg-mime query default application/pdf)
+            echo "${desktop:-plain}: $opens"; test "$opens" = papermoth.desktop
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
