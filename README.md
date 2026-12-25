@@ -2,9 +2,9 @@
 
 # Papermoth
 
-A free PDF editor for Mac, Windows, Linux and the browser that works the way Acrobat used to: everything in the
-menus and on small toolbars, nothing between you and the page. No account, no subscription, no cloud, no adverts.
-It never needs the internet, and your files stay on your computer.
+A free PDF editor with no account and nothing uploaded: your files stay on your computer. It works the way Acrobat
+used to, with everything in the menus and on small toolbars, and nothing between you and the page. For Mac, Windows,
+Linux and the browser. No subscription, no cloud, no adverts, and it never needs the internet.
 
 **[Download Papermoth](https://github.com/CosmicSharts/Papermoth/releases/latest)** for Mac, Windows, Linux or the browser.
 
