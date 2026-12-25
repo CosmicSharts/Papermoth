@@ -12,6 +12,8 @@ fi
 mkdir -p "$bin" "$share/applications" "$share/icons/hicolor/256x256/apps"
 install -m 755 "$here/papermoth" "$here/papermoth-cli" "$bin/"
 install -m 644 "$here/papermoth.png" "$share/icons/hicolor/256x256/apps/papermoth.png"
-sed "s|^Exec=papermoth|Exec=\"$bin/papermoth\"|" "$here/papermoth.desktop" > "$share/applications/papermoth.desktop"
+# Quoted only when the path needs it: xdg-mime takes the quotes for part of the name and falls back to another program.
+case $bin in *[!A-Za-z0-9_./-]*) run="\"$bin/papermoth\"" ;; *) run=$bin/papermoth ;; esac
+sed "s|^Exec=papermoth|Exec=$run|" "$here/papermoth.desktop" > "$share/applications/papermoth.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$share/applications" || true
 echo "Papermoth is in your list of programs now."
