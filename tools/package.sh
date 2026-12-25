@@ -1,14 +1,14 @@
 #!/bin/zsh
 # Make the programs people install, from the last committed state.
-#   tools/package.sh <folder for the results> [mac] [windows] [linux] [web]
+#   tools/package.sh <folder for the results> [mac] [windows] [windows-arm] [linux] [linux-arm] [web]
 # Needs: the Rust targets, zig and cargo-zigbuild for Windows and Linux, wasm-bindgen for the browser,
 # and the example `shot`, which draws the icon.
 set -e
 here=${0:A:h:h}
 out=${1:A}; shift
-what=("$@"); [[ $#what -eq 0 ]] && what=(mac windows linux web)
+what=("$@"); [[ $#what -eq 0 ]] && what=(mac windows windows-arm linux linux-arm web)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/Cargo.toml" | head -1)
-build=$(git -C "$here" rev-list --count HEAD)
+build=${BUILD:-$(git -C "$here" rev-list --count HEAD)}
 target=${CARGO_TARGET_DIR:-$here/target}
 work=$target/package; mkdir -p "$work" "$out"
 jobs=${JOBS:-8}
@@ -50,8 +50,9 @@ mac() {
   hdiutil create -quiet -ov -volname Papermoth -srcfolder "$room" -format ULFO "$out/Papermoth-$version-Mac.dmg"
 }
 
-windows() {
-  local t=x86_64-pc-windows-gnu r=$work/windows; mkdir -p "$r"
+# for_windows <Rust target> <end of the name>
+for_windows() {
+  local t=$1 r=$work/windows; mkdir -p "$r"
   python3 -I - "$icons" "$r/papermoth.ico" <<'P'
 import struct, sys
 d, to = sys.argv[1:]
@@ -65,21 +66,27 @@ P
   cp packaging/windows/papermoth.manifest packaging/windows/papermoth.rc "$r/"
   (cd "$r" && zig rc /:auto-includes none papermoth.rc papermoth.res)
   PAPERMOTH_RES=$r/papermoth.res cargo zigbuild --release -p papermoth -p papermoth-cli --target $t -j $jobs
-  local room="$work/Papermoth $version for Windows"; mkdir -p "$room"
+  local room="$work/Papermoth $version for Windows${2:+ $2}"; mkdir -p "$room"
   cp $target/$t/release/{papermoth,papermoth-cli}.exe LICENCES.txt "$room/"
   for f in packaging/windows/*.cmd; do sed $'s/$/\r/' "$f" > "$room/${f:t}"; done
-  (cd "$work" && zip -qr -X "$work/w.zip" "${room:t}" && mv "$work/w.zip" "$out/Papermoth-$version-Windows.zip")
+  (cd "$work" && zip -qr -X "$work/w.zip" "${room:t}" && mv "$work/w.zip" "$out/Papermoth-$version-Windows${2:+-$2}.zip")
 }
+windows() { for_windows x86_64-pc-windows-gnu }
+windows-arm() { for_windows aarch64-pc-windows-gnullvm ARM64 }
 
-linux() {
-  local t=x86_64-unknown-linux-gnu
+# for_linux <Rust target> <end of the name>
+for_linux() {
+  local t=$1
   # Works with every Linux since 2020.
   cargo zigbuild --release -p papermoth -p papermoth-cli --target $t.2.31 -j $jobs
-  local room=$work/papermoth-$version-linux; mkdir -p "$room"
+  local room=$work/papermoth-$version-linux${2:+-$2:l}; mkdir -p "$room"
   cp $target/$t/release/{papermoth,papermoth-cli} LICENCES.txt packaging/linux/{papermoth.desktop,install.sh} "$room/"
   cp "$icons/256.png" "$room/papermoth.png"
-  COPYFILE_DISABLE=1 tar --uid 0 --gid 0 -czf "$out/Papermoth-$version-Linux.tar.gz" -C "$work" "${room:t}"
+  local own=(--uid 0 --gid 0); tar --version | grep -q GNU && own=(--owner=0 --group=0)
+  COPYFILE_DISABLE=1 tar $own -czf "$out/Papermoth-$version-Linux${2:+-$2}.tar.gz" -C "$work" "${room:t}"
 }
+linux() { for_linux x86_64-unknown-linux-gnu }
+linux-arm() { for_linux aarch64-unknown-linux-gnu ARM64 }
 
 web() {
   cargo rustc --release -p papermoth --lib --crate-type cdylib --target wasm32-unknown-unknown -j $jobs

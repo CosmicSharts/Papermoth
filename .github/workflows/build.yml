@@ -1,0 +1,194 @@
+# Makes the downloads from the source in this repository, tries them, and signs a statement of where they came from.
+# A tag such as v0.1.1 also puts them into a draft release. Publishing the draft is done by hand.
+name: Build
+on:
+  push:
+    tags: ["v*"]
+    branches: [build]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUST: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  PAPERMOTH_QUIET: "1"
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - run: cargo test --locked --profile fast -p papermoth-core --lib
+      - run: cargo test --locked --profile fast -p papermoth-cli
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: mac, on: macos-26, targets: "aarch64-apple-darwin x86_64-apple-darwin" }
+          - { system: windows, on: ubuntu-24.04, targets: x86_64-pc-windows-gnu }
+          - { system: windows-arm, on: ubuntu-24.04, targets: aarch64-pc-windows-gnullvm }
+          - { system: linux, on: ubuntu-24.04, targets: x86_64-unknown-linux-gnu }
+          - { system: linux-arm, on: ubuntu-24.04, targets: aarch64-unknown-linux-gnu }
+          - { system: web, on: ubuntu-24.04, targets: wasm32-unknown-unknown }
+    name: package (${{ matrix.system }})
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    env:
+      TARGETS: ${{ matrix.targets }}
+      SYSTEM: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          rustup target add $TARGETS
+          cargo fetch --locked
+      - name: Tools for Windows and Linux
+        if: startsWith(matrix.system, 'windows') || startsWith(matrix.system, 'linux')
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 3 -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+          curl -fsSL --retry 3 -o zigbuild.tar.xz https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.25.1/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz
+          shasum -a 256 -c - <<'S'
+          3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  zig.tar.xz
+          20a4b392889ff06823585df5df214db0ba10d083763efe2aa52f097f3fbb6715  zigbuild.tar.xz
+          S
+          tar xf zig.tar.xz && tar xf zigbuild.tar.xz
+          dirname "$(find "$PWD" -name zig -type f -perm -100 | head -1)" >> "$GITHUB_PATH"
+          dirname "$(find "$PWD" -name cargo-zigbuild -type f -perm -100 | head -1)" >> "$GITHUB_PATH"
+      - name: Tools for the browser
+        if: matrix.system == 'web'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 3 -o bindgen.tar.gz https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  bindgen.tar.gz" | shasum -a 256 -c -
+          tar xf bindgen.tar.gz
+          dirname "$(find "$PWD" -name wasm-bindgen -type f -perm -100 | head -1)" >> "$GITHUB_PATH"
+      - name: Package
+        run: |
+          command -v zsh > /dev/null || { sudo apt-get update -q && sudo apt-get install -qy zsh; }
+          export BUILD=$((100 + GITHUB_RUN_NUMBER)) JOBS=$(getconf _NPROCESSORS_ONLN)
+          tools/package.sh "$RUNNER_TEMP/out" "$SYSTEM"
+          git diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.system }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  try-linux:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux, on: ubuntu-24.04 }
+          - { system: linux-arm, on: ubuntu-24.04-arm }
+    name: try-${{ matrix.system }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "package-${{ matrix.system }}" }
+      - name: Command line
+        run: |
+          tar xzf Papermoth-*-Linux*.tar.gz && cd papermoth-*-linux*/
+          ./papermoth-cli --version
+          printf '# Hello\n\nThese words were made on Linux.\n' > a.md
+          ./papermoth-cli convert a.md -o a.pdf
+          ./papermoth-cli text a.pdf | tee a.txt
+          grep -q "made on Linux" a.txt
+      - name: Window
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy xvfb imagemagick mesa-vulkan-drivers libgl1-mesa-dri libxkbcommon-x11-0 libgtk-3-0t64
+          cd papermoth-*-linux*/
+          Xvfb :9 -screen 0 1280x860x24 & sleep 2
+          export DISPLAY=:9
+          ./papermoth a.pdf > "$RUNNER_TEMP/window.txt" 2>&1 & p=$!
+          sleep 20
+          import -window root "$RUNNER_TEMP/window.png"
+          cat "$RUNNER_TEMP/window.txt"
+          kill -0 $p
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: window-${{ matrix.system }}
+          path: ${{ runner.temp }}/window.*
+
+  try-windows:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows, on: windows-2025 }
+          - { system: windows-arm, on: windows-11-arm }
+    name: try-${{ matrix.system }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "package-${{ matrix.system }}" }
+      - shell: bash
+        run: |
+          /c/Windows/System32/tar.exe -xf Papermoth-*-Windows*.zip && cd Papermoth*for\ Windows*/
+          ./papermoth-cli.exe --version
+          printf '# Hello\n\nThese words were made on Windows.\n' > a.md
+          ./papermoth-cli.exe convert a.md -o a.pdf
+          ./papermoth-cli.exe text a.pdf | tee a.txt
+          grep -q "made on Windows" a.txt
+
+  try-mac:
+    needs: package
+    strategy:
+      matrix: { os: [macos-15, macos-15-intel] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: package-mac }
+      - run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" Papermoth-*-Mac.dmg
+          app="$RUNNER_TEMP/dmg/Papermoth.app"
+          codesign --verify --deep --strict "$app"
+          lipo -archs "$app/Contents/MacOS/papermoth"
+          c="$app/Contents/MacOS/papermoth-cli"
+          "$c" --version
+          printf '# Hello\n\nThese words were made on a Mac.\n' > a.md
+          "$c" convert a.md -o a.pdf
+          "$c" text a.pdf | tee a.txt
+          grep -q "made on a Mac" a.txt
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, package, try-linux, try-windows, try-mac]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: package-*, merge-multiple: true, path: out }
+      - name: The tag and the files name the same version
+        run: ls -la out && test -f "out/Papermoth-${GITHUB_REF_NAME#v}-Mac.dmg"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "Papermoth ${GITHUB_REF_NAME#v}" --notes "Draft."
