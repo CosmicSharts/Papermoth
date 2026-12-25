@@ -6,7 +6,16 @@ A free PDF editor with no account and nothing uploaded: your files stay on your 
 used to, with everything in the menus and on small toolbars, and nothing between you and the page. For Mac, Windows,
 Linux and the browser. No subscription, no cloud, no adverts, and it never needs the internet.
 
-**[Download Papermoth](https://github.com/CosmicSharts/Papermoth/releases/latest)** for Mac, Windows, Linux or the browser.
+**[Download Papermoth](https://github.com/CosmicSharts/Papermoth/releases/latest)** and pick the file for your computer:
+
+| Computer | File |
+| --- | --- |
+| Mac, Apple or Intel | `Papermoth-…-Mac.dmg` |
+| Windows | `Papermoth-…-Windows.zip` |
+| Windows on ARM, such as Snapdragon laptops | `Papermoth-…-Windows-ARM64.zip` |
+| Linux | `Papermoth-…-Linux.tar.gz` |
+| Linux on ARM64 | `Papermoth-…-Linux-ARM64.tar.gz` |
+| Any, in the browser | `Papermoth.html` |
 
 ![The classic look](pictures/classic.png)
 
@@ -16,8 +25,8 @@ of tools, switch to the modern look in View > Look.
 
 ![The modern look, changing words on a page](pictures/modern.png)
 
-This is version 0.1, and it is young. Keep a copy of files that matter. The Linux version is built and packed
-but has not been run on a real computer yet. If something goes wrong, please open an issue and say what you did.
+This is version 0.1, and it is young. Keep a copy of files that matter. If something goes wrong, please open an issue
+and say what you did.
 
 ## Starting it for the first time
 
@@ -25,9 +34,9 @@ Papermoth is not registered with Apple or Microsoft, so both ask once whether yo
 
 - **Mac:** open `Papermoth-…-Mac.dmg` and drag Papermoth to Applications. Open it; when the Mac refuses, go to System
   Settings > Privacy & Security, scroll down and press **Open Anyway**.
-- **Windows:** unpack `Papermoth-…-Windows.zip` and start `papermoth.exe`, or run `Install Papermoth.cmd` to have it in the
+- **Windows:** unpack the zip file and start `papermoth.exe`, or run `Install Papermoth.cmd` to have it in the
   Start menu. If a blue window appears, press **More info**, then **Run anyway**. No administrator needed.
-- **Linux:** unpack `Papermoth-…-Linux.tar.gz` and start `papermoth`, or run `./install.sh` to have it in the list of
+- **Linux:** unpack the file and start `papermoth`, or run `./install.sh` to have it in the list of
   programs.
 - **Browser:** double-click `Papermoth.html`. It is one file and works without the internet. Files stay on your
   computer.
@@ -95,7 +104,9 @@ With [Rust](https://rustup.rs) installed:
 cargo run --release -p papermoth
 ```
 
-`tools/package.sh` makes the packages for all systems. `DESIGN.md` says how Papermoth is built.
+The downloads are made on GitHub from this source by `.github/workflows/build.yml`, which runs `tools/package.sh`. To check
+that a download came from there: `gh attestation verify <file> -R CosmicSharts/Papermoth` (from version 0.1.1 on).
+`DESIGN.md` says how Papermoth is built.
 
 ## Thanks and license
 
