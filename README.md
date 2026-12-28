@@ -2,6 +2,8 @@
 
 # Papermoth
 
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/papermoth/)
+
 A free PDF editor with no account and nothing uploaded: your files stay on your computer. It works the way Acrobat
 used to, with everything in the menus and on small toolbars, and nothing between you and the page. For Mac, Windows,
 Linux and the browser. No subscription, no cloud, no adverts, and it never needs the internet.
