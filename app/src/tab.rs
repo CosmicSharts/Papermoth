@@ -155,6 +155,8 @@ pub struct Tab {
     pub focus: usize,
     pub act: Act,
     pub sel: Sel,
+    /// What is chosen of the page itself, as it was before it was moved.
+    pub held: Option<Box<crate::content_edit::Held>>,
     pub ghosts: Vec<Ghost>,
     pub popup: Option<NoteBox>,
     pub find: Find,
@@ -261,6 +263,7 @@ impl Tab {
             last_field: None,
             lifted: None,
             items: None,
+            held: None,
         };
         t.relayer();
         t
@@ -397,7 +400,10 @@ impl Tab {
         self.act = Act::Idle;
         self.lifted = None;
         self.popup = None;
-        self.sel.check(&self.doc);
+        // What was moved stays chosen on the way back.
+        if self.held.as_ref().is_none_or(|k| k.moved_in(self.doc.rev()).is_none()) {
+            self.sel.check(&self.doc);
+        }
         self.picked.clear();
         self.relayer();
         // Show where it happened, if that is out of sight.

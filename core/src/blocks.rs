@@ -1175,9 +1175,8 @@ impl Block {
         }
         if self.boxed {
             // At a new place it stands over what is there, and nothing cuts it off.
-            let n = ed.content(0).len();
             let new = self.write(&mut ed, 0, Affine::IDENTITY, &rows);
-            ed.put(0, n..n, new);
+            ed.put_last(new);
         } else if let Some(r) = run.map(|r| &scene.runs[r as usize]) {
             let at = ed.after_text(r.stream, r.span.end);
             let new = self.write(&mut ed, r.stream, r.ctm, &rows);
@@ -1207,6 +1206,38 @@ impl Block {
         let p = d.add(p);
         painter.draw(&d, p, m, w, h, &Paint { paper: false, notes: false, ..Paint::default() })
     }
+}
+
+/// Move paragraphs, pictures and shapes of a page together, or take them off it when there is no `by`.
+/// The paragraphs must have been opened from this document with this scene.
+pub fn shift_together(doc: &mut Doc, page: Id, scene: &Arc<Scene>, items: &[usize], blocks: &[Block], by: Option<Vec2>) {
+    let mut ed = Editor::new(doc, page, scene);
+    for i in items {
+        match by {
+            Some(v) => ed.turn_item(*i, Affine::translate(v)),
+            None => ed.drop_item(*i),
+        }
+    }
+    // One instruction can write letters of several paragraphs, so it is changed once for all of them.
+    let mut gone: FxHashMap<u32, FxHashSet<u32>> = FxHashMap::default();
+    for b in blocks {
+        for (run, nth) in b.gone(true) {
+            gone.entry(run).or_default().extend(nth);
+        }
+    }
+    for (run, nth) in &gone {
+        ed.drop_letters(*run as usize, &|n| nth.contains(&n));
+    }
+    if let Some(v) = by {
+        for b in blocks {
+            let mut b = b.clone();
+            b.shift(v);
+            let all: Vec<usize> = (0..b.rows.len()).collect();
+            let new = b.write(&mut ed, 0, Affine::IDENTITY, &all);
+            ed.put_last(new);
+        }
+    }
+    ed.finish();
 }
 
 /// Writes letters one after another, moving only where they do not follow by themselves.
@@ -1399,6 +1430,51 @@ mod tests {
         let mut e = d.clone();
         b.apply(&mut e);
         assert_eq!(e.rev(), d.rev());
+    }
+    /// Whatever a page leaves behind at its end, a moved paragraph stands where it should.
+    #[test]
+    fn moved_on_pages_that_leave_their_scale() {
+        let (d, p) = sample(Align::Left);
+        let old = String::from_utf8_lossy(&d.page_content(p)).into_owned();
+        let clip = "0 0 10 10 re W n";
+        for page in [
+            old.clone(),
+            format!("0.1 0 0 0.1 0 0 cm\nq\nq 10 0 0 10 0 0 cm\n{old}\nQ\nQ\n"),
+            format!("0.1 0 0 0.1 0 0 cm\nq 10 0 0 10 0 0 cm\n{old}\nQ\nQ\nQ\n{clip}"),
+            format!("q 2 0 0 2 0 0 cm q 0.5 0 0 0.5 0 0 cm\n{old}"),
+        ] {
+            let mut d = d.clone();
+            d.set_page_content(p, page.as_bytes());
+            let mut pt = Painter::new();
+            let (b, _) = open(&d, &mut pt, p, "quick");
+            let (h, _) = open(&d, &mut pt, p, "heading");
+            let was = places(&d, p);
+            let scene = b.scene.clone();
+            let mut e = d.clone();
+            let by = Vec2::new(7., -9.);
+            shift_together(&mut e, p, &scene, &[], &[b.clone(), h], Some(by));
+            let mut want: Vec<_> = was.iter().map(|w| (w.0.clone(), w.1 + 70, w.2 - 90)).collect();
+            let mut now = places(&e, p);
+            want.sort();
+            now.sort();
+            let near = want.len() == now.len() && want.iter().zip(&now).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 3 && (a.2 - b.2).abs() < 3);
+            assert!(near, "{page}\n{want:?}\n{now:?}");
+            // Seen, too: the same ink as before, not cut off.
+            let ink = |d: &Doc| {
+                let t = Painter::new().draw(d, p, Affine::IDENTITY, 400, 400, &Paint::default());
+                t.rgba.chunks(4).filter(|c| c[0] < 128).count()
+            };
+            let (x, y) = (ink(&d), ink(&e));
+            assert!(x > 100 && x.abs_diff(y) * 8 < x, "{x} {y}\n{page}");
+            // The box that is pulled while its words are open goes the same way.
+            let mut one = b.clone();
+            one.shift(by);
+            one.set_box(one.m, None, None);
+            let mut f = d.clone();
+            one.apply(&mut f);
+            let y = ink(&f);
+            assert!(x.abs_diff(y) * 8 < x, "{x} {y}\n{page}");
+        }
     }
     #[test]
     fn one_word() {

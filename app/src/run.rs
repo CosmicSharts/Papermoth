@@ -886,7 +886,7 @@ fn select_all(app: &mut App) {
                 t.sel = Sel::Fields { page, ids };
             }
         }
-        Tool::EditObject => crate::content_edit::select_all(t, s),
+        Tool::EditObject | Tool::EditText => crate::content_edit::select_all(t, s),
         _ => {
             let last = t.doc.page_count() - 1;
             let id = t.page_id(last);

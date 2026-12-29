@@ -531,7 +531,7 @@ fn format(ui: &mut Ui, app: &mut App) {
             if matches!(t.sel, crate::act::Sel::Items { .. }) {
                 ui.horizontal_wrapped(|ui| crate::content_edit::options(ui, s, t));
             } else {
-                ui.weak("Click a picture or shape to turn, replace or delete it.");
+                ui.weak("Click a picture or shape to turn, replace or delete it. Click the frame around words to move them, also with the arrow keys.");
             }
             head(ui, s, "SCANNED DOCUMENTS", false);
             let ok = can(Some(t), s, Cmd::Ocr);

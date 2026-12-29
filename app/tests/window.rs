@@ -304,6 +304,135 @@ fn text_boxes_change_their_size() {
     assert!(!d.tab().act.editing(), "{}", d.state());
 }
 
+/// Text boxes are chosen by their frame, alone or with others, and moved by the arrow keys.
+#[test]
+fn text_boxes_are_chosen_and_moved() {
+    use papermoth_app::act::Sel;
+    let mut d = open();
+    let f = temp("Blue.png");
+    image::RgbImage::from_pixel(80, 40, image::Rgb([30, 30, 200])).save(&f).unwrap();
+    d.run(Cmd::FitPage);
+    d.ready();
+    // Where words stand on the page itself.
+    let spot = |d: &mut Drive, w: &str| {
+        let r = d.place(w);
+        let b = d.tab().view().seen[0].back_rect(r);
+        (b.x0, b.y0)
+    };
+    let near = |a: (f64, f64), b: (f64, f64), x: f64, y: f64| (b.0 - a.0 - x).abs() < 0.1 && (b.1 - a.1 - y).abs() < 0.1;
+    let count = |d: &mut Drive| match &d.tab().sel { Sel::Items { ids, words, .. } => (ids.len(), words.len()), _ => (0, 0) };
+    let sorted = |s: String| { let mut v: Vec<String> = s.split_whitespace().map(String::from).collect(); v.sort(); v };
+    let (one, two) = ("A short guide", "Step 1");
+    let (a, b, all) = (spot(&mut d, one), spot(&mut d, two), sorted(d.words(0)));
+    d.must("Edit");
+    d.ready();
+    // The frame is just beside the words.
+    let r = d.place(one);
+    let edge = pos2(r.min.x - 4., r.center().y);
+    d.click(edge);
+    assert!(count(&mut d) == (0, 1) && !d.tab().act.editing(), "{}", d.state());
+    for k in ["Right", "Right", "Right", "shift+Down"] {
+        d.key(k);
+    }
+    d.ready();
+    let now = spot(&mut d, one);
+    assert!(near(a, now, 3., -10.) && near(b, spot(&mut d, two), 0., 0.), "{a:?} {now:?}, {b:?} {:?}\n{}", spot(&mut d, two), d.words(0));
+    assert_eq!(sorted(d.words(0)), all);
+    // Many keys in a row are one step.
+    d.key("cmd+z");
+    d.ready();
+    assert!(near(a, spot(&mut d, one), 0., 0.) && count(&mut d) == (0, 1), "{}", d.state());
+    d.key("Left");
+    let c = d.place(one).center();
+    d.drag(&[c, c + vec2(0., 16.)]);
+    d.key("cmd+z");
+    d.ready();
+    assert!(near(a, spot(&mut d, one), -1., 0.) && count(&mut d) == (0, 1), "{}", d.state());
+    d.key("cmd+shift+z");
+    d.key("cmd+z");
+    d.key("Up");
+    d.ready();
+    assert!(near(a, spot(&mut d, one), -1., 1.), "{:?} {}", spot(&mut d, one), d.state());
+    d.key("cmd+z");
+    d.key("cmd+z");
+    d.ready();
+    // Escape while writing leaves the box chosen; Shift takes a second one.
+    let r = d.place(one);
+    d.click(pos2(r.min.x + 2., r.center().y));
+    assert!(d.tab().act.editing());
+    d.key("Escape");
+    assert_eq!(count(&mut d), (0, 1), "{}", d.state());
+    let r = d.place(two);
+    d.click_with(r.center(), egui::PointerButton::Primary, 1, egui::Modifiers::SHIFT);
+    assert_eq!(count(&mut d), (0, 2), "{}", d.state());
+    for _ in 0..5 {
+        d.key("Up");
+    }
+    d.key("shift+Left");
+    d.ready();
+    assert!(near(a, spot(&mut d, one), -10., 5.) && near(b, spot(&mut d, two), -10., 5.), "{:?} {:?}", spot(&mut d, one), spot(&mut d, two));
+    // Pulled with the mouse from where the keys left them, and then on with the keys.
+    let (r, k) = (d.place(two), d.tab().view().seen[0].scale);
+    d.drag(&[r.center(), r.center() + vec2(24., 0.)]);
+    d.key("Right");
+    d.ready();
+    let x = -10. + 24. / k + 1.;
+    assert!(near(a, spot(&mut d, one), x, 5.) && near(b, spot(&mut d, two), x, 5.), "{a:?} {:?} {x}", spot(&mut d, one));
+    assert_eq!(sorted(d.words(0)), all);
+    // A click without pulling opens the words.
+    let r = d.place(two);
+    d.click(r.center());
+    assert!(d.tab().act.editing(), "{}", d.state());
+    d.key("Escape");
+    d.key("Escape");
+    while !d.tab().undo.is_empty() && d.tab().is_dirty() && !near(a, spot(&mut d, one), 0., 0.) {
+        d.key("cmd+z");
+        d.ready();
+    }
+    assert!(near(b, spot(&mut d, two), 0., 0.));
+    // A picture and a text box together.
+    let page = d.tab().page_id(0);
+    let m = d.tab().doc.page_matrix(page).inverse();
+    let to = m.transform_rect_bbox(kurbo::Rect::new(100., 8., 180., 48.));
+    let png = std::fs::read(&f).unwrap();
+    d.tab().change("Picture", papermoth_app::tab::Touch::Pages(vec![page]), |d| {
+        let p = d.add_picture(&png).unwrap();
+        d.stamp_page(page, p.id, kurbo::Affine::translate((to.x0, to.y0)) * kurbo::Affine::scale_non_uniform(to.width(), to.height()) * p.m, false, None);
+    });
+    d.ready();
+    let c = d.tab().view().seen[0].out_rect(to).center();
+    d.click(c);
+    assert_eq!(count(&mut d), (1, 0), "{}", d.state());
+    let r = d.place(one);
+    d.click_with(r.center(), egui::PointerButton::Primary, 1, egui::Modifiers::SHIFT);
+    assert_eq!(count(&mut d), (1, 1), "{}", d.state());
+    d.key("shift+Right");
+    d.ready();
+    let picture = |d: &mut Drive| {
+        let (t, s) = d.app().both().unwrap();
+        let sc = t.items_now(&mut s.service, page);
+        let r = sc.items.iter().find(|i| matches!(i.kind, papermoth_core::content::ItemKind::Image { .. })).map(|i| i.bbox);
+        r.map(|r| (r.x0, r.y0))
+    };
+    let at = picture(&mut d).unwrap();
+    assert!(near(a, spot(&mut d, one), 10., 0.) && near((to.x0, to.y0), at, 10., 0.), "{at:?} {to:?}");
+    // Both go, and nothing else.
+    d.key("Delete");
+    d.ready();
+    assert!(picture(&mut d).is_none() && !d.words(0).contains(one) && d.words(0).contains(two), "{}", d.state());
+    d.key("cmd+z");
+    d.ready();
+    assert!(picture(&mut d).is_some() && d.words(0).contains(one));
+    // All of the page, by the keyboard and by a box drawn around it.
+    d.key("cmd+a");
+    let n = count(&mut d);
+    assert!(n.0 >= 1 && n.1 > 5, "{n:?}");
+    d.key("Escape");
+    let p = d.tab().view().seen[0].rect;
+    d.drag(&[p.min + vec2(3., 3.), p.max - vec2(3., 3.)]);
+    assert_eq!(count(&mut d).1, n.1, "{}", d.state());
+}
+
 /// A file that comes while a dialog is there waits, so that the dialog keeps the document it is about.
 #[test]
 fn a_file_waits_for_the_dialog() {

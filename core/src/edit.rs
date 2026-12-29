@@ -27,6 +27,8 @@ pub struct Editor<'a> {
     patches: FxHashMap<u16, Vec<Patch>>,
     res: FxHashMap<u16, Dict>,
     data: FxHashMap<u16, Arc<Vec<u8>>>,
+    /// What the page itself does no longer reaches what is added at its end.
+    kept: bool,
 }
 
 /// A stretch between `q` and `Q`.
@@ -38,7 +40,7 @@ struct Group {
 
 impl<'a> Editor<'a> {
     pub fn new(doc: &'a mut Doc, page: Id, scene: &'a Scene) -> Self {
-        Self { doc, page, scene, patches: Default::default(), res: Default::default(), data: Default::default() }
+        Self { doc, page, scene, patches: Default::default(), res: Default::default(), data: Default::default(), kept: false }
     }
 
     /// The instructions of the page (0) or of a group on it.
@@ -57,6 +59,35 @@ impl<'a> Editor<'a> {
     /// Put other instructions in a place. An empty place inserts.
     pub fn put(&mut self, stream: u16, at: Range<usize>, new: impl Into<Vec<u8>>) {
         self.patches.entry(stream).or_default().push(Patch { at, new: new.into() });
+    }
+    /// Add instructions after all others of the page, in the page's own measure. Some pages leave
+    /// their scale, a clip or an open `q` behind; those are kept to themselves first.
+    pub fn put_last(&mut self, new: impl Into<Vec<u8>>) {
+        let data = self.content(0);
+        let n = data.len();
+        if !std::mem::replace(&mut self.kept, true) {
+            let (mut open, mut loose, mut stray) = (0usize, false, vec![]);
+            let mut lx = Lexer::new(&data);
+            let mut i = Ins::default();
+            while lx.next(&mut i) {
+                match i.op {
+                    op::q => open += 1,
+                    // One too many: readers pass over it, but it would end what is put around the page.
+                    op::Q if open == 0 => stray.push(i.span.clone()),
+                    op::Q => open -= 1,
+                    op::cm | op::gs | op::W | op::W_star => loose |= open == 0,
+                    _ => {}
+                }
+            }
+            if loose || open > 0 {
+                self.put(0, 0..0, b"q\n".to_vec());
+                for at in stray {
+                    self.put(0, at, b"\n".to_vec());
+                }
+                self.put(0, n..n, "\nQ".repeat(open + 1) + "\n");
+            }
+        }
+        self.put(0, n..n, new);
     }
     pub fn resources(&self, stream: u16) -> Dict {
         if let Some(r) = self.res.get(&stream) {
@@ -348,12 +379,11 @@ impl<'a> Editor<'a> {
             form.dict.set("Resources", res);
             let id = self.doc.add(form);
             let key = self.name(0, "XObject", id, "Fe");
-            let n = self.content(0).len();
             let draw = format!("\nq /{} Do Q\n", key.text());
             if under {
                 self.put(0, 0..0, draw);
             } else {
-                self.put(0, n..n, draw);
+                self.put_last(draw);
             }
         }
     }

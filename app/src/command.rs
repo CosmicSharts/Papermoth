@@ -187,7 +187,7 @@ commands! {
     FindNext, "Find Next", "down", "Cmd+G", "";
     FindPrevious, "Find Previous", "up", "Cmd+Shift+G", "";
     SearchAll, "Search…", "search", "Cmd+Shift+F", "Search open documents or a whole folder";
-    EditPage, "Edit Text & Pictures", "edittext", "Cmd+E", "Click words to change them, or a picture to move it";
+    EditPage, "Edit Text & Pictures", "edittext", "Cmd+E", "Click words to change them. Click the frame around them, or a picture, to move it";
     ReplaceWords, "Find and Replace…", "edittext", "Cmd+Shift+H", "Change words everywhere in this document";
     Preferences, "Preferences…", "gear", "Cmd+,", "";
     // View

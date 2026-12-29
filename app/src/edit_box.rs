@@ -77,6 +77,13 @@ pub struct Hold {
     height: f64,
 }
 
+impl Hold {
+    /// Pressed, but not pulled so far.
+    pub fn still(&self) -> bool {
+        !self.going
+    }
+}
+
 /// What a pull makes of a box.
 pub struct Pulled {
     pub m: Affine,

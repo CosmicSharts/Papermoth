@@ -54,6 +54,7 @@ Papermoth is not registered with Apple or Microsoft, so both ask once whether yo
 | To do this | Go here |
 | --- | --- |
 | Change how the window looks | View > Look: Classic (menus and small toolbars) or Modern (one toolbar, a list of tools at the right). Dark Window works in both |
+| Move a text box, or several things at once | In Edit, click the frame around the words, or press Escape while writing in it, then use the arrow keys (Shift for larger steps) or drag. Shift-click others, or drag around them, to move them together |
 | Change the size of a text box | Click the words in Edit, then pull a side or corner; the words run anew in the new width. The small square with four arrows moves the box. Undo takes it back |
 | Change words or pictures on a page | Edit on the toolbar (Cmd+E), then click the words or the picture |
 | Change words everywhere | Edit > Find and Replace |

@@ -31,8 +31,8 @@ pub enum Sel {
     Words { a: (usize, usize), b: (usize, usize) },
     Notes { page: Id, ids: Vec<Id> },
     Fields { page: Id, ids: Vec<Id> },
-    /// Pictures and shapes of the page itself.
-    Items { page: Id, ids: Vec<usize> },
+    /// Pictures and shapes of the page itself, and its text boxes, both by number.
+    Items { page: Id, ids: Vec<usize>, words: Vec<usize> },
     /// A part of a page, in page space.
     Box { page: Id, rect: kurbo::Rect, tool: Tool },
 }
@@ -1450,7 +1450,7 @@ fn going_on(ui: &Ui, tab: &mut Tab, s: &mut Shared, which: usize, pages: &[PageA
                 tab.unlift();
                 return;
             };
-            crate::content_edit::pull(ui, tab, s, &at, g, h, down, mods, p).map_or(Act::Idle, Act::Grab)
+            crate::content_edit::pull(ui, tab, s, &at, g, h, down, mods, p)
         }
         a => a,
     };
@@ -2244,6 +2244,12 @@ fn writing(ui: &mut Ui, tab: &mut Tab, s: &mut Shared, pages: &[PageAt], p: &egu
     if let What::Field(_, w) = &e.what {
         tab.last_field = Some(*w);
     }
+    // Escape leaves the text box chosen, and so does choosing more with Shift, as it is then one of them.
+    let more = pressed && out != Out::Cancel && ui.input(|i| i.modifiers.shift || i.modifiers.command);
+    let box_ = match &e.what {
+        What::Text(t) if out == Out::Cancel || more => Some(t.block.m.transform_rect_bbox(t.block.area())),
+        _ => None,
+    };
     if let Err(e) = commit(tab, s, e, &at) {
         match e.refuse {
             // Words that the field does not take go back to what they were.
@@ -2251,6 +2257,9 @@ fn writing(ui: &mut Ui, tab: &mut Tab, s: &mut Shared, pages: &[PageAt], p: &egu
             _ => tab.act = Act::Edit(e),
         }
         return;
+    }
+    if let Some(r) = box_ {
+        crate::content_edit::choose_text(tab, s, at.id, r);
     }
     if step != 0 {
         s.next_field = Some(step);
@@ -2482,6 +2491,12 @@ fn keys(ui: &Ui, tab: &mut Tab, s: &mut Shared, which: usize) {
                     open_note(tab, s, &at, &a);
                 }
             }
+            (_, Sel::Items { page, ids, words }) if ids.is_empty() && words.len() == 1 => {
+                let page = *page;
+                if let Some(at) = tab.views[which].seen.iter().find(|a| a.id == page).copied() {
+                    crate::content_edit::open_chosen(tab, s, &at);
+                }
+            }
             _ => {}
         }
     }
@@ -2503,12 +2518,12 @@ fn keys(ui: &Ui, tab: &mut Tab, s: &mut Shared, which: usize) {
             }
         });
         if d != Vec2::ZERO
-            && let Sel::Items { page, ids } = tab.sel.clone()
+            && let Sel::Items { page, .. } = tab.sel.clone()
         {
             let (w, h) = tab.doc.page_size(page);
             let m = (turned(tab.views[which].turn, w, h) * tab.doc.page_matrix(page)).inverse();
             let v = (m * Point::new(d.x, d.y)) - (m * Point::ZERO);
-            crate::content_edit::nudge(tab, s, page, &ids, v);
+            crate::content_edit::nudge(tab, s, v);
         } else if d != Vec2::ZERO
             && let Sel::Notes { page, ids } | Sel::Fields { page, ids } = tab.sel.clone()
         {

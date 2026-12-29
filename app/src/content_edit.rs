@@ -12,7 +12,7 @@ use crate::view::PageAt;
 use crate::words::{Lines, Out, Rules, hold_keys, writing_at};
 use egui::{Color32, CursorIcon, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use kurbo::{Affine, Point};
-use papermoth_core::blocks::Block;
+use papermoth_core::blocks::{Block, shift_together};
 use papermoth_core::content::{ItemKind, Scene};
 use papermoth_core::edit::{Editor, items_at, take_items};
 use papermoth_core::fonts::Align;
@@ -20,6 +20,7 @@ use papermoth_core::render::Paint;
 use papermoth_core::text::PageText;
 use papermoth_core::{Doc, Id};
 use std::ops::Range;
+use std::sync::Arc;
 
 // ---- Words -------------------------------------------------------------------------------
 
@@ -55,6 +56,15 @@ fn block_at(t: &PageText, q: Point, near: f64) -> Option<usize> {
     (0..t.blocks.len())
         .filter(|i| t.blocks[*i].bbox.inflate(near, near).contains(q))
         .min_by(|a, b| t.blocks[*a].bbox.area().total_cmp(&t.blocks[*b].bbox.area()))
+}
+
+/// The paragraph whose frame is under the pointer: the line around it, and not its words.
+fn edge_at(t: &PageText, at: &PageAt, h: Pos2) -> Option<usize> {
+    let r = |i: usize| at.out_rect(t.blocks[i].bbox);
+    if (0..t.blocks.len()).any(|i| r(i).contains(h)) {
+        return None;
+    }
+    (0..t.blocks.len()).filter(|i| r(*i).expand(7.).contains(h) && !r(*i).expand(1.).contains(h)).min_by(|a, b| r(*a).distance_to_pos(h).total_cmp(&r(*b).distance_to_pos(h)))
 }
 
 fn open_text(tab: &mut Tab, s: &mut Shared, at: &PageAt, h: Pos2, n: u8) {
@@ -150,6 +160,7 @@ pub fn show_text(ui: &mut Ui, s: &mut Shared, e: &mut Edit, at: &PageAt, p: &egu
     (e.width, e.height) = (b.x1, b.y1);
     let seen = kurbo::Rect::new(0., 0., b.x1, b.y1).inflate(3., 3.);
     let least = (te.block.least_width(), te.block.words_height());
+    let pressed = e.hold.as_ref().is_some_and(|h| h.still());
     let held = edit_box::frame(ui, e.page, at, &mut e.hold, (e.m, e.width, e.height), seen, least, true);
     if let Some(n) = held {
         let What::Text(te) = &mut e.what else { return Out::Done };
@@ -162,6 +173,9 @@ pub fn show_text(ui: &mut Ui, s: &mut Shared, e: &mut Edit, at: &PageAt, p: &egu
         e.m = te.block.m;
         let b = te.block.area();
         (e.width, e.height) = (b.x1, b.y1);
+    } else if pressed && e.hold.is_none() {
+        // A click on the frame, without pulling it, chooses the box.
+        out = Out::Cancel;
     }
     let What::Text(te) = &mut e.what else { return Out::Done };
     let to = at.m * te.block.m;
@@ -346,7 +360,8 @@ pub fn under(tab: &mut Tab, s: &mut Shared, at: &PageAt, p: &egui::Painter, hove
     match if all { Tool::EditText } else { s.tool } {
         Tool::EditText => {
             let Some(t) = tab.has_text(at.id).map(|t| t.1.clone()) else { return };
-            let on = q.and_then(|q| block_at(&t, q, 4. / at.scale));
+            let edge = hover.and_then(|h| edge_at(&t, at, h));
+            let on = edge.or_else(|| q.and_then(|q| block_at(&t, q, 4. / at.scale)));
             let editing = tab.act.editing();
             for (i, b) in t.blocks.iter().enumerate() {
                 let r = at.out_rect(b.bbox).expand(3.);
@@ -357,7 +372,9 @@ pub fn under(tab: &mut Tab, s: &mut Shared, at: &PageAt, p: &egui::Painter, hove
                 p.rect_stroke(r, 0., Stroke::new(1., c), StrokeKind::Inside);
             }
             if on.is_some() && !editing {
-                s.ctx.set_cursor_icon(CursorIcon::Text);
+                // The frame, and a box that is chosen already, can be taken and moved.
+                let mine = tab.held.as_ref().is_some_and(|k| k.page == at.id && q.is_some_and(|q| k.text_at(q, 4. / at.scale)));
+                s.ctx.set_cursor_icon(if edge.is_some() || mine { CursorIcon::Move } else { CursorIcon::Text });
             }
         }
         Tool::EditObject => {
@@ -397,8 +414,156 @@ pub struct Grab {
     start: Pos2,
     around: kurbo::Rect,
     by: Affine,
-    float: Option<(egui::TextureHandle, kurbo::Rect)>,
+    float: Vec<(egui::TextureHandle, kurbo::Rect)>,
     going: bool,
+    /// Pressed on the words of a box that was chosen already: without pulling, they are opened.
+    words: Option<u8>,
+}
+
+/// What is chosen of a page, with the page as it was before the first move. Every move starts from
+/// there again, so that many small ones do not add up to anything but their sum.
+pub struct Held {
+    /// The state of the document this belongs to.
+    rev: u64,
+    pub page: Id,
+    page_rev: u64,
+    doc: Doc,
+    scene: Arc<Scene>,
+    ids: Vec<usize>,
+    words: Vec<usize>,
+    blocks: Vec<Block>,
+    boxes: Vec<kurbo::Rect>,
+    by: kurbo::Vec2,
+    /// Every state of the document since, with how far things were moved in it, for Undo and Redo.
+    past: Vec<(u64, kurbo::Vec2)>,
+}
+impl Held {
+    /// How far things are moved in a state of the document, if it is one of these.
+    pub fn moved_in(&self, rev: u64) -> Option<kurbo::Vec2> {
+        self.past.iter().rev().find(|p| p.0 == rev).map(|p| p.1)
+    }
+    fn text_at(&self, q: Point, near: f64) -> bool {
+        self.boxes.iter().any(|b| (*b + self.by).inflate(near, near).contains(q))
+    }
+    /// Each thing, where it is now.
+    fn parts(&self) -> impl Iterator<Item = kurbo::Rect> + '_ {
+        self.ids.iter().filter_map(|i| self.scene.items.get(*i)).map(|i| i.bbox).chain(self.boxes.iter().copied()).map(|b| b + self.by)
+    }
+    fn around(&self) -> Option<kurbo::Rect> {
+        self.parts().reduce(|a, b| a.union(b))
+    }
+}
+
+/// Choose things of a page by their numbers as they are now.
+fn choose(tab: &mut Tab, s: &mut Shared, page: Id, ids: Vec<usize>, words: Vec<usize>) {
+    tab.held = None;
+    if ids.is_empty() && words.is_empty() {
+        tab.sel = Sel::None;
+        return;
+    }
+    if s.edit_all {
+        s.tool = Tool::EditObject;
+    }
+    tab.sel = Sel::Items { page, ids, words };
+}
+
+/// Choose the text box at a place, after its words were changed.
+pub fn choose_text(tab: &mut Tab, s: &mut Shared, page: Id, r: kurbo::Rect) {
+    let t = tab.text_now(&mut s.service, page).0;
+    if let Some(i) = nearest(&t, r) {
+        choose(tab, s, page, vec![], vec![i]);
+    }
+}
+/// The paragraph that covers most of a place.
+fn nearest(t: &PageText, r: kurbo::Rect) -> Option<usize> {
+    let share = |i: usize| {
+        let b = t.blocks[i].bbox;
+        let x = b.intersect(r);
+        if x.width() <= 0. || x.height() <= 0. { 0. } else { x.area() / b.union(r).area().max(1e-9) }
+    };
+    (0..t.blocks.len()).filter(|i| share(*i) > 0.).max_by(|a, b| share(*a).total_cmp(&share(*b)))
+}
+
+/// Text boxes that were moved have other numbers now. Go on with those.
+fn settle(tab: &mut Tab, s: &mut Shared) {
+    if let Some(k) = &mut tab.held
+        && k.rev != tab.doc.rev()
+        && let Some(by) = k.moved_in(tab.doc.rev())
+    {
+        (k.by, k.rev) = (by, tab.doc.rev());
+        let page = k.page;
+        let r = tab.rev(page);
+        tab.held.as_mut().unwrap().page_rev = r;
+    }
+    let Some(k) = tab.held.take() else { return };
+    let Sel::Items { page, ids, words } = tab.sel.clone() else { return };
+    if words.is_empty() || k.page != page || k.words != words || k.by == kurbo::Vec2::ZERO && k.page_rev == tab.rev(page) {
+        return;
+    }
+    if k.page_rev != tab.rev(page) {
+        tab.sel = Sel::None;
+        return;
+    }
+    let t = tab.text_now(&mut s.service, page).0;
+    let mut words: Vec<usize> = k.boxes.iter().filter_map(|b| nearest(&t, *b + k.by)).collect();
+    words.sort_unstable();
+    words.dedup();
+    choose(tab, s, page, ids, words);
+}
+
+/// Take what is chosen into the hand. Whoever takes it puts it back.
+fn hold(tab: &mut Tab, s: &mut Shared) -> Option<Box<Held>> {
+    let fits = |tab: &Tab, k: &Held| matches!(&tab.sel, Sel::Items { page, ids, words } if *page == k.page && *ids == k.ids && *words == k.words);
+    if tab.held.as_ref().is_some_and(|k| k.rev == tab.doc.rev() && fits(tab, k)) {
+        return tab.held.take();
+    }
+    // After Undo or Redo the same things are chosen, where they are then.
+    if let Some(by) = tab.held.as_ref().filter(|k| fits(tab, k)).and_then(|k| k.moved_in(tab.doc.rev()))
+        && let Some(mut k) = tab.held.take()
+    {
+        k.by = by;
+        (k.rev, k.page_rev) = (tab.doc.rev(), tab.rev(k.page));
+        return Some(k);
+    }
+    settle(tab, s);
+    let Sel::Items { page, ids, mut words } = tab.sel.clone() else { return None };
+    let scene = tab.items_now(&mut s.service, page);
+    let (mut blocks, mut boxes) = (vec![], vec![]);
+    if !words.is_empty() {
+        let t = PageText::new(&scene, tab.doc.crop_box(page));
+        let n = words.len();
+        words.retain(|w| match Block::open(&tab.doc, &mut s.service.painter, page, &t, &scene, *w) {
+            Some(b) => {
+                blocks.push(b);
+                boxes.push(t.blocks[*w].bbox);
+                true
+            }
+            None => false,
+        });
+        if words.len() < n {
+            s.say("Some of these words cannot be moved.", true);
+            choose(tab, s, page, ids.clone(), words.clone());
+            if tab.sel == Sel::None {
+                return None;
+            }
+        }
+    }
+    Some(Box::new(Held { rev: tab.doc.rev(), page, page_rev: tab.rev(page), doc: tab.doc.clone(), scene, ids, words, blocks, boxes, by: kurbo::Vec2::ZERO, past: vec![(tab.doc.rev(), kurbo::Vec2::ZERO)] }))
+}
+
+/// Move what is held, as one step. Steps with the same `merge` that follow at once are one.
+fn shift(tab: &mut Tab, mut k: Box<Held>, by: kurbo::Vec2, merge: u64) {
+    k.by += by;
+    let page = k.page;
+    tab.change_as("Move", page, merge, |d| {
+        *d = k.doc.clone();
+        if k.by != kurbo::Vec2::ZERO {
+            shift_together(d, page, &k.scene, &k.ids, &k.blocks, Some(k.by));
+        }
+    });
+    (k.rev, k.page_rev) = (tab.doc.rev(), tab.rev(page));
+    k.past.push((k.rev, k.by));
+    tab.held = Some(k);
 }
 
 /// Not the ground of the whole page, which nobody means when Edit is on.
@@ -427,100 +592,165 @@ pub fn press(tab: &mut Tab, s: &mut Shared, at: &PageAt, h: Pos2, n: u8, mods: e
         return;
     }
     let q = at.back(h);
-    if s.tool == Tool::EditText && !s.edit_all {
-        return open_text(tab, s, at, h, n);
+    // Edit takes words and pictures; the two tools take one of them each.
+    let texts = s.edit_all || s.tool == Tool::EditText;
+    let things = s.edit_all || s.tool == Tool::EditObject;
+    let adds = mods.shift || mods.command;
+    if adds {
+        settle(tab, s);
+    }
+    if !matches!(&tab.sel, Sel::Items { page, .. } if *page == at.id) {
+        tab.sel = Sel::None;
     }
     let scene = tab.items_now(&mut s.service, at.id);
-    let chosen = match &tab.sel {
-        Sel::Items { page, ids } if *page == at.id => ids.clone(),
-        _ => vec![],
+    let t = if texts { Some(tab.text_now(&mut s.service, at.id).0) } else { None };
+    let grab = |ids: Vec<usize>, handle, around, words| {
+        Act::Grab(Box::new(Grab { page: at.index, ids, handle, from: q, start: h, around, by: Affine::IDENTITY, float: vec![], going: false, words }))
     };
-    if s.edit_all {
-        // Words first, then what is drawn there. The handles of what is chosen already go before both.
-        let held = around(&scene, &chosen).is_some_and(|b| spots(at.out_rect(b).expand(3.)).into_iter().any(|x| (x.1 - h).length() < 8.));
-        let words = block_at(&tab.text_now(&mut s.service, at.id).0, q, 4. / at.scale).is_some();
-        let adds = (mods.shift || mods.command) && !chosen.is_empty();
-        if !held && !adds && (words || part_at(&scene, at, q).is_none()) {
-            s.tool = Tool::EditText;
-            return open_text(tab, s, at, h, n);
+    let held = hold(tab, s);
+    let (mut ids, mut words) = held.as_ref().map_or_else(Default::default, |k| (k.ids.clone(), k.words.clone()));
+    if let Some(k) = held {
+        let b = k.around().unwrap_or_default();
+        let mine = k.text_at(q, 4. / at.scale);
+        tab.held = Some(k);
+        // The handles of what is chosen go before everything else. Words have none.
+        if words.is_empty()
+            && let Some((i, _)) = spots(at.out_rect(b).expand(3.)).into_iter().find(|x| (x.1 - h).length() < 8.)
+        {
+            tab.act = grab(ids, Some(i), b, None);
+            return;
         }
-        s.tool = Tool::EditObject;
-    }
-    let grab = |ids: Vec<usize>, handle, around| {
-        Act::Grab(Box::new(Grab { page: at.index, ids, handle, from: q, start: h, around, by: Affine::IDENTITY, float: None, going: false }))
-    };
-    if let Some(b) = around(&scene, &chosen) {
-        let hit = spots(at.out_rect(b).expand(3.)).into_iter().find(|x| (x.1 - h).length() < 8.);
-        if let Some((i, _)) = hit {
-            tab.act = grab(chosen, Some(i), b);
+        // A text box that is chosen is moved from anywhere in it; a mere click opens its words.
+        if mine && !adds {
+            tab.act = grab(ids, None, b, Some(n));
             return;
         }
     }
-    let mut there = items_at(&scene, q, 2. / at.scale);
+    let mut there = if things { items_at(&scene, q, 2. / at.scale) } else { vec![] };
     if s.edit_all {
         there.retain(|i| small(at, scene.items[*i].bbox));
     }
-    let Some(top) = there.first().copied() else {
-        if !mods.shift {
+    let had = there.iter().find(|i| ids.contains(i)).copied();
+    let edge = t.as_ref().filter(|_| had.is_none()).and_then(|t| edge_at(t, at, h));
+    let word = t.as_ref().and_then(|t| block_at(t, q, 4. / at.scale));
+    // The frame chooses the box, the words in it are written in.
+    if !adds && edge.is_none() && word.is_some() {
+        if s.edit_all {
+            s.tool = Tool::EditText;
+        }
+        return open_text(tab, s, at, h, n);
+    }
+    if let Some(w) = edge.or(word.filter(|_| adds)) {
+        if !adds {
+            (ids, words) = (vec![], vec![w]);
+        } else if words.contains(&w) {
+            words.retain(|x| *x != w);
+        } else {
+            words.push(w);
+        }
+    } else if let Some(top) = there.first().copied() {
+        if adds {
+            match had {
+                Some(i) => ids.retain(|x| *x != i),
+                None => ids.push(top),
+            }
+        } else if mods.alt {
+            // The next thing below.
+            let k = had.and_then(|i| there.iter().position(|x| *x == i)).map_or(0, |k| (k + 1) % there.len());
+            (ids, words) = (vec![there[k]], vec![]);
+        } else if had.is_none() {
+            (ids, words) = (vec![top], vec![]);
+        }
+    } else {
+        if !adds {
             tab.sel = Sel::None;
+            tab.held = None;
+        }
+        if texts && t.is_some_and(|t| t.is_empty()) {
+            s.say("This page has no words that can be changed. If it is a scan, use Recognize Text first.", true);
         }
         tab.act = Act::Band { tool: Tool::EditObject, page: at.index, from: q, to: q };
         return;
-    };
-    let mut ids = chosen;
-    let had = there.iter().find(|i| ids.contains(i)).copied();
-    if mods.shift || mods.command {
-        match had {
-            Some(i) => ids.retain(|x| *x != i),
-            None => ids.push(top),
-        }
-    } else if mods.alt {
-        // The next thing below.
-        let k = had.and_then(|i| there.iter().position(|x| *x == i)).map_or(0, |k| (k + 1) % there.len());
-        ids = vec![there[k]];
-    } else if had.is_none() {
-        ids = vec![top];
     }
-    if ids.is_empty() {
-        tab.sel = Sel::None;
-        return;
+    // What was moved before keeps its place in the hand as long as nothing else is chosen.
+    if !tab.held.as_ref().is_some_and(|k| k.ids == ids && k.words == words) || edge.is_some() {
+        choose(tab, s, at.id, ids.clone(), words);
     }
-    let b = around(&scene, &ids).unwrap_or_default();
-    tab.sel = Sel::Items { page: at.id, ids: ids.clone() };
-    tab.act = grab(ids, None, b);
+    let Some(k) = hold(tab, s) else { return };
+    let b = k.around().unwrap_or_default();
+    tab.held = Some(k);
+    tab.act = grab(ids, None, b, None);
+}
+
+/// Go on writing in the text box that is chosen.
+pub fn open_chosen(tab: &mut Tab, s: &mut Shared, at: &PageAt) {
+    settle(tab, s);
+    let Sel::Items { words, .. } = &tab.sel else { return };
+    let Some(w) = words.first().copied() else { return };
+    let t = tab.text_now(&mut s.service, at.id).0;
+    let Some(b) = t.blocks.get(w) else { return };
+    let h = at.out_rect(b.bbox).right_bottom() - vec2(1., 1.);
+    if s.edit_all {
+        s.tool = Tool::EditText;
+    }
+    open_text(tab, s, at, h, 1);
 }
 
 /// Choose what lies in a box.
 pub fn band(tab: &mut Tab, s: &mut Shared, at: &PageAt, r: kurbo::Rect) {
-    let scene = tab.items_now(&mut s.service, at.id);
-    let ids: Vec<usize> = (0..scene.items.len())
-        .filter(|i| {
-            let it = &scene.items[*i];
-            !matches!(it.kind, ItemKind::Form { .. }) && r.union(it.bbox) == r
-        })
-        .collect();
-    tab.sel = if ids.is_empty() { Sel::None } else { Sel::Items { page: at.id, ids } };
+    settle(tab, s);
+    let inside = |b: kurbo::Rect| r.union(b) == r;
+    // With Shift, to what is chosen already.
+    let (mut ids, mut words) = match &tab.sel {
+        Sel::Items { page, ids, words } if *page == at.id && s.ctx.input(|i| i.modifiers.shift || i.modifiers.command) => (ids.clone(), words.clone()),
+        _ => (vec![], vec![]),
+    };
+    if s.edit_all || s.tool == Tool::EditObject {
+        let scene = tab.items_now(&mut s.service, at.id);
+        let new = (0..scene.items.len()).filter(|i| !matches!(scene.items[*i].kind, ItemKind::Form { .. }) && inside(scene.items[*i].bbox));
+        ids.extend(new.filter(|i| !ids.contains(i)).collect::<Vec<_>>());
+    }
+    if s.edit_all || s.tool == Tool::EditText {
+        let t = tab.text_now(&mut s.service, at.id).0;
+        words.extend((0..t.blocks.len()).filter(|i| inside(t.blocks[*i].bbox) && !words.contains(i)).collect::<Vec<_>>());
+    }
+    choose(tab, s, at.id, ids, words);
 }
 
-/// Go on pulling. Gives the grab back until the button is released.
+/// Go on pulling. Gives what goes on: the grab until the button is released.
 #[allow(clippy::too_many_arguments)]
-pub fn pull(ui: &Ui, tab: &mut Tab, s: &mut Shared, at: &PageAt, mut g: Box<Grab>, h: Pos2, down: bool, mods: egui::Modifiers, p: &egui::Painter) -> Option<Box<Grab>> {
+pub fn pull(ui: &Ui, tab: &mut Tab, s: &mut Shared, at: &PageAt, mut g: Box<Grab>, h: Pos2, down: bool, mods: egui::Modifiers, p: &egui::Painter) -> Act {
     if !g.going {
         if !down {
-            return None;
+            if let Some(n) = g.words {
+                // On the frame it stays chosen, alone if there were more.
+                let t = tab.text_now(&mut s.service, at.id).0;
+                if let Some(w) = edge_at(&t, at, h) {
+                    choose(tab, s, at.id, vec![], vec![w]);
+                    return Act::Idle;
+                }
+                if s.edit_all {
+                    s.tool = Tool::EditText;
+                }
+                tab.act = Act::Idle;
+                open_text(tab, s, at, h, n);
+                return std::mem::take(&mut tab.act);
+            }
+            return Act::Idle;
         }
         if (h - g.start).length() < 3.5 {
-            return Some(g);
+            return Act::Grab(g);
         }
         g.going = true;
-        let scene = tab.items_now(&mut s.service, at.id);
-        g.float = floating(tab, s, at, &scene, &g.ids);
-        let mut d = tab.doc.clone();
-        let mut ed = Editor::new(&mut d, at.id, &scene);
-        for i in &g.ids {
-            ed.drop_item(*i);
+        let Some(k) = hold(tab, s) else { return Act::Idle };
+        g.float.extend(floating(s, at, &k.doc, &k.scene, &k.ids));
+        g.float.extend(k.blocks.iter().filter_map(|b| floating_text(s, at, &k.doc, b)));
+        for f in &mut g.float {
+            f.1 = f.1 + k.by;
         }
-        ed.finish();
+        let mut d = k.doc.clone();
+        shift_together(&mut d, at.id, &k.scene, &k.ids, &k.blocks, None);
+        tab.held = Some(k);
         tab.lift(at.id, d);
     }
     let q = at.back(h);
@@ -546,7 +776,7 @@ pub fn pull(ui: &Ui, tab: &mut Tab, s: &mut Shared, at: &PageAt, mut g: Box<Grab
         }
     };
     let m = at.m * g.by;
-    if let Some((t, r)) = &g.float {
+    for (t, r) in &g.float {
         // As seen, the picture's top is the page's larger y, whichever way the page is turned.
         let corner = |x: f32, y: f32| {
             let seen = at.out_rect(*r);
@@ -574,26 +804,30 @@ pub fn pull(ui: &Ui, tab: &mut Tab, s: &mut Shared, at: &PageAt, mut g: Box<Grab
     ui.ctx().set_cursor_icon(if g.handle == Some(99) { CursorIcon::Grabbing } else { CursorIcon::Move });
     ui.ctx().request_repaint();
     if down {
-        return Some(g);
+        return Act::Grab(g);
     }
     tab.unlift();
+    if g.handle.is_none() {
+        let c = g.by.as_coeffs();
+        let by = kurbo::Vec2::new(c[4], c[5]);
+        if let Some(k) = hold(tab, s) {
+            shift(tab, k, by, 0);
+        }
+        for (tex, rect) in g.float {
+            tab.ghosts.push(Ghost { page: at.id, rev: tab.rev(at.id), tex, rect: rect + by, back: vec![], seen: at.m });
+        }
+        return Act::Idle;
+    }
     let name = match g.handle {
-        None => "Move",
         Some(99) => "Turn",
         _ => "Change Size",
     };
     turn(tab, s, at.id, &g.ids, g.by, name);
-    if let Some((tex, rect)) = g.float.filter(|_| g.handle.is_none()) {
-        let c = g.by.as_coeffs();
-        let rect = rect + kurbo::Vec2::new(c[4], c[5]);
-        tab.ghosts.push(Ghost { page: at.id, rev: tab.rev(at.id), tex, rect, back: vec![], seen: at.m });
-    }
-    None
+    Act::Idle
 }
 
-/// A picture of some things of the page alone, as large as on the screen.
-fn floating(tab: &Tab, s: &mut Shared, at: &PageAt, scene: &Scene, ids: &[usize]) -> Option<(egui::TextureHandle, kurbo::Rect)> {
-    let (d, area) = take_items(&tab.doc, at.id, scene, ids)?;
+/// The part of the screen a thing covers, in whole dots, and what leads there from the page as seen.
+fn cut_out(s: &Shared, at: &PageAt, doc: &Doc, page: Id, area: kurbo::Rect) -> Option<(Rect, Affine, u16, u16)> {
     let ppp = s.ctx.pixels_per_point();
     let r = at.out_rect(area).intersect(at.rect.expand(500.));
     if !r.is_positive() {
@@ -601,11 +835,26 @@ fn floating(tab: &Tab, s: &mut Shared, at: &PageAt, scene: &Scene, ids: &[usize]
     }
     let min = pos2((r.min.x * ppp).floor() / ppp, (r.min.y * ppp).floor() / ppp);
     let (w, h) = (((r.max.x - min.x) * ppp).ceil().clamp(1., 6000.), ((r.max.y - min.y) * ppp).ceil().clamp(1., 6000.));
+    let m = Affine::scale(ppp as f64) * Affine::translate((-min.x as f64, -min.y as f64)) * at.m * doc.page_matrix(page).inverse();
+    Some((Rect::from_min_size(min, vec2(w, h) / ppp), m, w as u16, h as u16))
+}
+
+/// A picture of a paragraph alone, as large as on the screen.
+fn floating_text(s: &mut Shared, at: &PageAt, doc: &Doc, b: &Block) -> Option<(egui::TextureHandle, kurbo::Rect)> {
+    let (r, m, w, h) = cut_out(s, at, doc, b.page, b.m.transform_rect_bbox(b.area().inflate(6., 6.)))?;
+    let t = b.picture(doc, &mut s.service.painter, m, w, h);
+    let tex = s.ctx.load_texture("words", crate::service::image(t, false), egui::TextureOptions::LINEAR);
+    Some((tex, at.back_rect(r)))
+}
+
+/// A picture of some things of the page alone, as large as on the screen.
+fn floating(s: &mut Shared, at: &PageAt, doc: &Doc, scene: &Scene, ids: &[usize]) -> Option<(egui::TextureHandle, kurbo::Rect)> {
+    let (d, area) = take_items(doc, at.id, scene, ids)?;
     let page = d.page_ids()[0];
-    let m = Affine::scale(ppp as f64) * Affine::translate((-min.x as f64, -min.y as f64)) * at.m * d.page_matrix(page).inverse();
-    let t = s.service.painter.draw(&d, page, m, w as u16, h as u16, &Paint { paper: false, notes: false, ..Paint::default() });
+    let (r, m, w, h) = cut_out(s, at, &d, page, area)?;
+    let t = s.service.painter.draw(&d, page, m, w, h, &Paint { paper: false, notes: false, ..Paint::default() });
     let tex = s.ctx.load_texture("things", crate::service::image(t, false), egui::TextureOptions::LINEAR);
-    Some((tex, at.back_rect(Rect::from_min_size(min, vec2(w, h) / ppp))))
+    Some((tex, at.back_rect(r)))
 }
 
 fn turn(tab: &mut Tab, s: &mut Shared, page: Id, ids: &[usize], by: Affine, name: &str) {
@@ -626,30 +875,46 @@ fn edit(tab: &mut Tab, s: &mut Shared, page: Id, name: &str, f: impl FnOnce(&mut
 }
 
 pub fn outline(_: &Ui, tab: &mut Tab, s: &mut Shared, pages: &[PageAt], p: &egui::Painter) {
-    let Sel::Items { page, ids } = tab.sel.clone() else { return };
+    let Sel::Items { page, .. } = tab.sel else { return };
     if matches!(&tab.act, Act::Grab(g) if g.going) {
         return;
     }
     let Some(at) = pages.iter().find(|a| a.id == page) else { return };
-    let scene = tab.items_now(&mut s.service, page);
-    let Some(b) = around(&scene, &ids) else { return };
-    if ids.len() > 1 {
-        for i in ids.iter().filter_map(|i| scene.items.get(*i)) {
-            p.rect_stroke(at.out_rect(i.bbox), 0., Stroke::new(1., Color32::from_rgba_unmultiplied(40, 100, 200, 140)), StrokeKind::Outside);
+    let Some(k) = hold(tab, s) else { return };
+    if let Some(b) = k.around() {
+        if k.ids.len() + k.words.len() > 1 {
+            for r in k.parts() {
+                p.rect_stroke(at.out_rect(r), 0., Stroke::new(1., Color32::from_rgba_unmultiplied(40, 100, 200, 140)), StrokeKind::Outside);
+            }
+        }
+        let r = at.out_rect(b).expand(3.);
+        ants(p, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], Color32::WHITE, s.look.accent);
+        if k.words.is_empty() {
+            draw_handles(p, &spots(r), s.look.accent);
         }
     }
-    let r = at.out_rect(b).expand(3.);
-    ants(p, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], Color32::WHITE, s.look.accent);
-    draw_handles(p, &spots(r), s.look.accent);
+    tab.held = Some(k);
 }
 
 /// Move by the arrow keys; `by` is as seen on the page.
-pub fn nudge(tab: &mut Tab, s: &mut Shared, page: Id, ids: &[usize], by: kurbo::Vec2) {
-    turn(tab, s, page, ids, Affine::translate(by), "Move");
+pub fn nudge(tab: &mut Tab, s: &mut Shared, by: kurbo::Vec2) {
+    let Some(k) = hold(tab, s) else { return };
+    let merge = k.ids.iter().map(|i| *i as u64 * 2).chain(k.words.iter().map(|w| *w as u64 * 2 + 1)).fold(5u64 << 42 ^ k.page.num as u64, |a, i| a.rotate_left(5) ^ i).max(1);
+    shift(tab, k, by, merge);
 }
 
 pub fn options(ui: &mut Ui, s: &mut Shared, tab: &mut Tab) {
-    let Sel::Items { page, ids } = tab.sel.clone() else { return };
+    let Sel::Items { page, ids, words } = tab.sel.clone() else { return };
+    if !words.is_empty() {
+        let n = ids.len() + words.len();
+        ui.label(egui::RichText::new(if n == 1 { "Text Box".to_string() } else { format!("{n} things") }).font(kit::strong(12.5)));
+        ui.add_space(6.);
+        if ui.button("Delete").clicked() {
+            s.cmds.push(Cmd::Delete);
+        }
+        ui.weak("The arrow keys move it, with Shift in larger steps.".replace("it,", if n == 1 { "it," } else { "them," }));
+        return;
+    }
     let scene = tab.items_now(&mut s.service, page);
     let v: Vec<_> = ids.iter().filter_map(|i| scene.items.get(*i)).collect();
     let (Some(first), Some(b)) = (v.first(), around(&scene, &ids)) else { return };
@@ -835,12 +1100,23 @@ pub fn put_picture(app: &mut App, page: Id, r: Option<kurbo::Rect>, at: Point, b
     let scene = t.items_now(&mut s.service, page);
     if let Some(i) = scene.items.iter().rposition(|i| matches!(i.kind, ItemKind::Image { .. })) {
         s.tool = Tool::EditObject;
-        t.sel = Sel::Items { page, ids: vec![i] };
+        t.sel = Sel::Items { page, ids: vec![i], words: vec![] };
     }
 }
 
 pub fn copy(tab: &mut Tab, s: &mut Shared) -> bool {
-    let Sel::Items { page, ids } = tab.sel.clone() else { return false };
+    let Sel::Items { page, ids, words } = tab.sel.clone() else { return false };
+    if !words.is_empty() {
+        // Of text boxes the words are copied. They are not cut out, as they could not come back as a box.
+        if let Some(k) = hold(tab, s) {
+            let w: Vec<&str> = k.blocks.iter().map(|b| b.text.as_str()).collect();
+            s.clip = None;
+            s.copied(w.join("\n\n"));
+            s.say("Copied the words.", false);
+            tab.held = Some(k);
+        }
+        return false;
+    }
     let scene = tab.items_now(&mut s.service, page);
     let Some((doc, rect)) = take_items(&tab.doc, page, &scene, &ids) else { return false };
     // Other programs get a picture.
@@ -887,27 +1163,36 @@ pub fn paste(app: &mut App, mut x: Taken) {
         let ids: Vec<usize> = (g + 1..scene.items.len()).filter(|i| !matches!(scene.items[*i].kind, ItemKind::Form { .. })).collect();
         if !ids.is_empty() {
             s.tool = Tool::EditObject;
-            t.sel = Sel::Items { page, ids };
+            t.sel = Sel::Items { page, ids, words: vec![] };
         }
     }
 }
 
 pub fn delete(tab: &mut Tab, s: &mut Shared) {
-    let Sel::Items { page, ids } = tab.sel.clone() else { return };
-    edit(tab, s, page, "Delete", |e| ids.iter().for_each(|i| e.drop_item(*i)));
+    let Some(k) = hold(tab, s) else { return };
+    tab.change("Delete", k.page, |d| {
+        *d = k.doc.clone();
+        shift_together(d, k.page, &k.scene, &k.ids, &k.blocks, None);
+    });
     tab.sel = Sel::None;
 }
 
 pub fn select_all(tab: &mut Tab, s: &mut Shared) {
     let page = tab.page_id(tab.page());
-    let scene = tab.items_now(&mut s.service, page);
-    let whole = tab.doc.crop_box(page);
-    // A sheet of color behind everything is not what people mean.
-    let ids: Vec<usize> = (0..scene.items.len())
-        .filter(|i| {
-            let it = &scene.items[*i];
-            !matches!(it.kind, ItemKind::Form { .. }) && !(matches!(it.kind, ItemKind::Path { .. }) && it.bbox.area() > whole.area() * 0.95)
-        })
-        .collect();
-    tab.sel = if ids.is_empty() { Sel::None } else { Sel::Items { page, ids } };
+    let (mut ids, mut words) = (vec![], vec![]);
+    if s.edit_all || s.tool == Tool::EditObject {
+        let scene = tab.items_now(&mut s.service, page);
+        let whole = tab.doc.crop_box(page);
+        // A sheet of color behind everything is not what people mean.
+        ids = (0..scene.items.len())
+            .filter(|i| {
+                let it = &scene.items[*i];
+                !matches!(it.kind, ItemKind::Form { .. }) && !(matches!(it.kind, ItemKind::Path { .. }) && it.bbox.area() > whole.area() * 0.95)
+            })
+            .collect();
+    }
+    if s.edit_all || s.tool == Tool::EditText {
+        words = (0..tab.text_now(&mut s.service, page).0.blocks.len()).collect();
+    }
+    choose(tab, s, page, ids, words);
 }

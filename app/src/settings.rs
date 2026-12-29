@@ -582,6 +582,7 @@ const HELP: [(&str, &[(&str, &str)]); 5] = [
     ]),
     ("Changing pages", &[
         ("Edit words", "Choose Edit Text and click into a paragraph. The letters keep their font."),
+        ("Move a text box", "In Edit, click the frame around the words, or press Escape while writing in it. Then use the arrow keys, with Shift for larger steps, or drag it. Shift-click others, or drag around them, to move them together."),
         ("Pictures", "Choose Edit Pictures & Shapes to move, resize, replace or delete pictures and drawings."),
         ("Order of pages", "Open the Pages panel and drag. Drag pages over the tab of another document to copy them there, or drop files between pages."),
         ("Black out", "Mark for Redaction, then Apply Redactions. What was under the marks is gone from the file, and Papermoth checks that it is."),
