@@ -12,6 +12,7 @@ use crate::view::PageAt;
 use crate::words::{Lines, Out, Rules, hold_keys, writing_at};
 use egui::{Color32, CursorIcon, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use kurbo::{Affine, Point};
+use papermoth_core::images::{Pic, Pixels};
 use papermoth_core::blocks::{Block, shift_together};
 use papermoth_core::content::{ItemKind, Scene};
 use papermoth_core::edit::{Editor, items_at, take_items};
@@ -56,6 +57,37 @@ fn block_at(t: &PageText, q: Point, near: f64) -> Option<usize> {
     (0..t.blocks.len())
         .filter(|i| t.blocks[*i].bbox.inflate(near, near).contains(q))
         .min_by(|a, b| t.blocks[*a].bbox.area().total_cmp(&t.blocks[*b].bbox.area()))
+}
+
+/// The picture that is seen at a place. Words count only where letters stand on it: not where the
+/// picture covers them, and not in the empty part of a paragraph's box.
+fn picture_on(t: &PageText, scene: &Scene, at: &PageAt, q: Point) -> Option<usize> {
+    let i = (0..scene.items.len()).rev().find(|i| {
+        let it = &scene.items[*i];
+        matches!(it.kind, ItemKind::Image { .. }) && it.bbox.contains(q) && small(at, it.bbox)
+    })?;
+    let first = scene.items[i].after_run;
+    let seen = |g: u32| {
+        scene.glyphs.get(g as usize).is_some_and(|g| {
+            let r = &scene.runs[g.run as usize];
+            g.run >= first && !matches!(r.ts.mode, 3 | 7) && r.alpha > 0.01
+        })
+    };
+    let words = t.lines.iter().any(|l| {
+        let d = q - l.base;
+        let (x, y, z) = (d.dot(l.dir) as f32, d.dot(l.up) as f32, l.size);
+        y > l.lo - z * 0.3 && y < l.hi + z * 0.3 && t.chars[l.chars.clone()].iter().any(|c| x > c.a - z && x < c.b + z && seen(c.glyph))
+    });
+    (!words).then_some(i)
+}
+pub fn on_picture(tab: &mut Tab, s: &mut Shared, at: &PageAt, h: Pos2) -> bool {
+    let t = tab.text_now(&mut s.service, at.id).0;
+    let scene = tab.items_now(&mut s.service, at.id);
+    picture_on(&t, &scene, at, at.back(h)).is_some()
+}
+/// Does a frame belong to words that stand on this picture?
+fn frame_on(t: &PageText, scene: &Scene, block: usize, picture: Option<usize>) -> bool {
+    picture.is_none_or(|i| scene.items[i].bbox.contains(t.blocks[block].bbox.center()))
 }
 
 /// The paragraph whose frame is under the pointer: the line around it, and not its words.
@@ -345,7 +377,7 @@ pub fn under(tab: &mut Tab, s: &mut Shared, at: &PageAt, p: &egui::Painter, hove
     let all = s.edit_all && matches!(s.tool, Tool::EditText | Tool::EditObject);
     if all && matches!(tab.act, Act::Idle) {
         let scene = tab.items_now(&mut s.service, at.id);
-        let words = tab.has_text(at.id).is_some_and(|t| q.is_some_and(|q| block_at(&t.1, q, 4. / at.scale).is_some()));
+        let words = tab.has_text(at.id).is_some_and(|t| q.is_some_and(|q| block_at(&t.1, q, 4. / at.scale).is_some() && picture_on(&t.1, &scene, at, q).is_none()));
         let on = q.filter(|_| !words).and_then(|q| part_at(&scene, at, q));
         for (i, it) in scene.items.iter().enumerate() {
             let r = at.out_rect(it.bbox).expand(1.);
@@ -360,8 +392,10 @@ pub fn under(tab: &mut Tab, s: &mut Shared, at: &PageAt, p: &egui::Painter, hove
     match if all { Tool::EditText } else { s.tool } {
         Tool::EditText => {
             let Some(t) = tab.has_text(at.id).map(|t| t.1.clone()) else { return };
-            let edge = hover.and_then(|h| edge_at(&t, at, h));
-            let on = edge.or_else(|| q.and_then(|q| block_at(&t, q, 4. / at.scale)));
+            let scene = tab.items_now(&mut s.service, at.id);
+            let pic = q.and_then(|q| picture_on(&t, &scene, at, q));
+            let edge = hover.and_then(|h| edge_at(&t, at, h)).filter(|e| frame_on(&t, &scene, *e, pic));
+            let on = edge.or_else(|| q.filter(|_| pic.is_none()).and_then(|q| block_at(&t, q, 4. / at.scale)));
             let editing = tab.act.editing();
             for (i, b) in t.blocks.iter().enumerate() {
                 let r = at.out_rect(b.bbox).expand(3.);
@@ -607,11 +641,12 @@ pub fn press(tab: &mut Tab, s: &mut Shared, at: &PageAt, h: Pos2, n: u8, mods: e
     let grab = |ids: Vec<usize>, handle, around, words| {
         Act::Grab(Box::new(Grab { page: at.index, ids, handle, from: q, start: h, around, by: Affine::IDENTITY, float: vec![], going: false, words }))
     };
+    let pic = t.as_ref().and_then(|t| picture_on(t, &scene, at, q));
     let held = hold(tab, s);
     let (mut ids, mut words) = held.as_ref().map_or_else(Default::default, |k| (k.ids.clone(), k.words.clone()));
     if let Some(k) = held {
         let b = k.around().unwrap_or_default();
-        let mine = k.text_at(q, 4. / at.scale);
+        let mine = k.text_at(q, 4. / at.scale) && pic.is_none();
         tab.held = Some(k);
         // The handles of what is chosen go before everything else. Words have none.
         if words.is_empty()
@@ -631,8 +666,8 @@ pub fn press(tab: &mut Tab, s: &mut Shared, at: &PageAt, h: Pos2, n: u8, mods: e
         there.retain(|i| small(at, scene.items[*i].bbox));
     }
     let had = there.iter().find(|i| ids.contains(i)).copied();
-    let edge = t.as_ref().filter(|_| had.is_none()).and_then(|t| edge_at(t, at, h));
-    let word = t.as_ref().and_then(|t| block_at(t, q, 4. / at.scale));
+    let edge = t.as_ref().filter(|_| had.is_none()).and_then(|t| edge_at(t, at, h).filter(|e| frame_on(t, &scene, *e, pic)));
+    let word = t.as_ref().filter(|_| pic.is_none()).and_then(|t| block_at(t, q, 4. / at.scale));
     // The frame chooses the box, the words in it are written in.
     if !adds && edge.is_none() && word.is_some() {
         if s.edit_all {
@@ -1068,19 +1103,30 @@ pub fn ask_image(app: &mut App, page: Id, r: Option<kurbo::Rect>, at: Point) {
 }
 /// Put a picture onto the page itself.
 pub fn put_picture(app: &mut App, page: Id, r: Option<kurbo::Rect>, at: Point, b: &[u8]) {
+    put(app, page, r, at, None, |d| d.add_picture(b));
+}
+/// A picture from the clipboard, as large as it is there.
+pub fn paste_picture(app: &mut App, page: Id, at: Point, size: (f64, f64), w: u32, h: u32, rgba: Vec<u8>) {
+    put(app, page, None, at, Some(size), |d| {
+        let id = d.add_pixels(&Pixels { w, h, n: 4, data: rgba });
+        Ok(Pic { id, w, h, dpi: None, m: Affine::IDENTITY })
+    });
+}
+fn put(app: &mut App, page: Id, r: Option<kurbo::Rect>, at: Point, size: Option<(f64, f64)>, make: impl FnOnce(&mut Doc) -> Result<Pic, String>) {
     let Some((t, s)) = app.both() else { return };
     let box_ = t.doc.crop_box(page);
     let turned = t.doc.rotation(page).rem_euclid(360) as f64;
     let mut bad = None;
-    t.change("Add Picture", page, |d| match d.add_picture(b) {
+    t.change(if size.is_some() { "Paste" } else { "Add Picture" }, page, |d| match make(d) {
         Ok(p) => {
-            let (w, h) = p.points();
+            let (w, h) = size.unwrap_or_else(|| p.points());
+            let part = if size.is_some() { 1. } else { 0.8 };
             let (w, h) = if w * h <= 0. { (100., 100.) } else { (w, h) };
             // Into the box that was drawn, or as large as it is if that fits on the page.
             let (sw, sh) = if turned % 180. != 0. { (h, w) } else { (w, h) };
             let k = match r {
                 Some(r) => (r.width() / sw).min(r.height() / sh),
-                None => (box_.width() * 0.8 / sw).min(box_.height() * 0.8 / sh).min(1.),
+                None => (box_.width() * part / sw).min(box_.height() * part / sh).min(1.),
             };
             let c = match r {
                 Some(r) => r.center(),
@@ -1131,9 +1177,8 @@ pub fn copy(tab: &mut Tab, s: &mut Shared) -> bool {
             }
         }
     }
-    platform::copy_picture(g.w, g.h, rgba);
+    s.copied_picture(g.w, g.h, rgba, (rect.width(), rect.height()));
     s.clip = Some(Clip::Items(Taken { doc, rect, page, times: 0 }));
-    s.clip_words.clear();
     s.say("Copied.", false);
     true
 }

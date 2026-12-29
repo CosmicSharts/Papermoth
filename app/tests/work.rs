@@ -705,9 +705,14 @@ fn part_of_a_page_is_copied_as_a_picture() {
     assert!(w > h && rgba.len() == w * h * 4, "{w} × {h}");
     let dark = rgba.chunks_exact(4).filter(|c| c[0] < 100).count();
     assert!(dark > 100 && dark < w * h / 2, "{dark} of {w} × {h}");
-    // It can be laid on the page again.
+    // It can be laid on the page again, as large as it was.
+    let k = d.tab().view().seen[0].scale;
     d.run(Cmd::Paste);
     d.ready();
+    let papermoth_app::act::Sel::Notes { page, ids } = d.tab().sel.clone() else { panic!("{}", d.state()) };
+    let a = d.tab().doc.annot(page, ids[0]).unwrap().rect;
+    let want = (r.width() as f64 + 8.) / k;
+    assert!((a.width() - want).abs() < 2., "{} for {want}", a.width());
     assert!(d.tab().is_dirty(), "{}", d.state());
 }
 

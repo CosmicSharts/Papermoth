@@ -433,6 +433,83 @@ fn text_boxes_are_chosen_and_moved() {
     assert_eq!(count(&mut d).1, n.1, "{}", d.state());
 }
 
+/// Pictures keep their size when they are copied, and a click takes them and not the words behind.
+#[test]
+fn pictures_are_pasted_as_they_are() {
+    use papermoth_app::act::Sel;
+    use papermoth_app::platform::pretend;
+    let mut d = open();
+    let mut b = vec![];
+    image::RgbImage::from_fn(300, 150, |x, y| image::Rgb([(x / 2) as u8, y as u8, 200])).write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
+    d.run(Cmd::FitPage);
+    d.ready();
+    let page = d.tab().page_id(0);
+    let stamp = |d: &mut Drive, r: kurbo::Rect, under: bool| {
+        d.tab().change("Picture", papermoth_app::tab::Touch::Pages(vec![page]), |d| {
+            let p = d.add_picture(&b).unwrap();
+            d.stamp_page(page, p.id, kurbo::Affine::translate((r.x0, r.y0)) * kurbo::Affine::scale_non_uniform(r.width(), r.height()) * p.m, under, None);
+        });
+        d.ready();
+    };
+    let sizes = |d: &mut Drive| {
+        let (t, s) = d.app().both().unwrap();
+        let sc = t.items_now(&mut s.service, page);
+        sc.items.iter().filter(|i| matches!(i.kind, papermoth_core::content::ItemKind::Image { .. })).map(|i| (i.bbox.width().round(), i.bbox.height().round())).collect::<Vec<_>>()
+    };
+    let picked = |d: &mut Drive| matches!(&d.tab().sel, Sel::Items { ids, words, .. } if ids.len() == 1 && words.is_empty()) && !d.tab().act.editing();
+    // Over the words of a paragraph.
+    let w = d.place("Part 0 of step 1");
+    let at = d.tab().view().seen[0].back_rect(w);
+    let r = kurbo::Rect::from_center_size(at.center(), (90., 45.));
+    stamp(&mut d, r, false);
+    d.must("Edit");
+    d.ready();
+    let c = w.center();
+    d.click(c);
+    assert!(picked(&mut d), "{}", d.state());
+    // Copied and pasted: twice the same, though the clipboard holds a larger one for others.
+    d.run(Cmd::Copy);
+    let big = pretend::desk(|k| k.picture.as_ref().map(|p| (p.0, p.1))).unwrap();
+    assert!(big.0 > 300, "{big:?}");
+    d.run(Cmd::Paste);
+    d.ready();
+    assert!(picked(&mut d), "{}", d.state());
+    assert_eq!(sizes(&mut d), [(90., 45.), (90., 45.)]);
+    // One from another program is as large as it says, and a part of the page.
+    pretend::desk(|k| k.picture = Some((200, 100, [9u8, 90, 9, 255].repeat(20000))));
+    d.run(Cmd::Paste);
+    d.ready();
+    assert!(picked(&mut d), "{}", d.state());
+    assert_eq!(sizes(&mut d)[2], (100., 50.));
+    for _ in 0..3 {
+        d.key("cmd+z");
+    }
+    d.ready();
+    assert!(sizes(&mut d).is_empty(), "{:?}", sizes(&mut d));
+    // Behind the words it is taken beside them, and the words themselves are still written in.
+    let r = kurbo::Rect::new(at.x0 - 30., at.y0 - 40., at.x1 + 30., at.y1 + 40.);
+    stamp(&mut d, r, true);
+    d.click(c);
+    assert!(d.tab().act.editing(), "{}", d.state());
+    d.key("Escape");
+    d.key("Escape");
+    let p = d.tab().view().seen[0].out_rect(r).left_center() + vec2(4., 0.);
+    d.click(p);
+    assert!(picked(&mut d), "{}", d.state());
+    d.key("cmd+z");
+    // One that was laid on the page as a stamp is taken, too.
+    d.must("Edit");
+    d.point(c);
+    d.run(Cmd::Paste);
+    d.ready();
+    assert!(matches!(d.tab().sel, Sel::Notes { .. }), "{}", d.state());
+    d.key("Escape");
+    d.must("Edit");
+    d.ready();
+    d.click(c);
+    assert!(matches!(d.tab().sel, Sel::Notes { .. }) && !d.tab().act.editing(), "{}", d.state());
+}
+
 /// A file that comes while a dialog is there waits, so that the dialog keeps the document it is about.
 #[test]
 fn a_file_waits_for_the_dialog() {

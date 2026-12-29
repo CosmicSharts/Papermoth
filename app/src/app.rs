@@ -103,6 +103,8 @@ pub struct Shared {
     pub clip: Option<Clip>,
     /// The words that went to the clipboard with it.
     pub clip_words: String,
+    /// The picture that went to the clipboard, and how large it is on the page.
+    pub clip_shot: Option<crate::run::Shot>,
     pub pasted: Option<crate::run::Pasted>,
     /// Where dragged pages of another document go.
     pub paste_at: Option<usize>,
@@ -202,6 +204,7 @@ impl Shared {
             toast: None,
             clip: None,
             clip_words: String::new(),
+            clip_shot: None,
             pasted: None,
             paste_at: None,
             drag_pages: None,

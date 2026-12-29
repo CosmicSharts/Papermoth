@@ -317,6 +317,14 @@ mod here {
         let i = arboard::Clipboard::new().ok()?.get_image().ok()?;
         Some((i.width, i.height, i.bytes.into_owned()))
     }
+    /// How large the picture on the clipboard is, in points, where the system knows.
+    pub fn clipboard_points() -> Option<(f64, f64)> {
+        #[cfg(target_os = "macos")]
+        if !pretend::on() {
+            return crate::mac::clipboard_points();
+        }
+        None
+    }
     pub fn clipboard_text() -> Option<String> {
         if pretend::on() {
             return pretend::desk(|d| d.text.clone());
@@ -602,6 +610,9 @@ mod here {
     pub fn open_with_system(_: &Path) {}
     pub fn copy_picture(_: usize, _: usize, _: Vec<u8>) {}
     pub fn clipboard_picture() -> Option<(usize, usize, Vec<u8>)> {
+        None
+    }
+    pub fn clipboard_points() -> Option<(f64, f64)> {
         None
     }
     pub fn clipboard_text() -> Option<String> {

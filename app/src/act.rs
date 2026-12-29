@@ -395,6 +395,7 @@ pub fn view(ui: &mut Ui, tab: &mut Tab, s: &mut Shared, which: usize, resp: &Res
     }
     if which == tab.focus && matches!(s.tool, Tool::EditText | Tool::EditObject) {
         let h = resp.hover_pos().filter(|_| resp.contains_pointer());
+        let h = h.filter(|h| over_at(tab, s, &pages, *h).is_none_or(|o| !laid_on(s, &o.1)));
         for at in &pages {
             crate::content_edit::under(tab, s, at, &p.with_clip_rect(p.clip_rect().intersect(at.rect)), h.filter(|h| at.rect.contains(*h)));
         }
@@ -624,6 +625,17 @@ fn over_at(tab: &mut Tab, s: &Shared, pages: &[PageAt], h: Pos2) -> Option<(Page
     near.then_some((at, Over::Text))
 }
 
+/// A stamp, a picture or a text box that lies on the page and can be taken while the page is edited.
+fn laid_on(s: &Shared, over: &Over) -> bool {
+    s.edit_all
+        && matches!(s.tool, Tool::EditText | Tool::EditObject)
+        && match over {
+            Over::Handle(..) => true,
+            Over::Note(a) => matches!(a.kind, Kind::Stamp | Kind::Text),
+            Over::Text => false,
+        }
+}
+
 /// Cursor and hints. Returns what is under the pointer.
 fn hovering(ui: &Ui, tab: &mut Tab, s: &mut Shared, pages: &[PageAt], h: Pos2, resp: &Response) -> Option<(PageAt, Over)> {
     let over = over_at(tab, s, pages, h);
@@ -637,7 +649,7 @@ fn hovering(ui: &Ui, tab: &mut Tab, s: &mut Shared, pages: &[PageAt], h: Pos2, r
         c = CursorIcon::ZoomOut;
     }
     let mut tip = None;
-    if is_picker(s.tool) || edits {
+    if is_picker(s.tool) || edits || over.as_ref().is_some_and(|o| laid_on(s, &o.1)) {
         match &over {
             Some((at, Over::Handle(id, i))) => {
                 c = match i {
@@ -908,7 +920,7 @@ fn press(ui: &Ui, tab: &mut Tab, s: &mut Shared, which: usize, pages: &[PageAt],
         return;
     }
     match s.tool {
-        Tool::Select | Tool::Hand | Tool::EditForm | Tool::Link | Tool::Redact if over.is_some() => {
+        t if over.as_ref().is_some_and(|o| matches!(t, Tool::Select | Tool::Hand | Tool::EditForm | Tool::Link | Tool::Redact) || laid_on(s, &o.1)) => {
             match over.unwrap().1 {
                 Over::Handle(id, i) => return grab(tab, s, &at, id, i, h),
                 Over::Note(x) if x.kind == Kind::Widget && s.tool != Tool::EditForm => {
@@ -2044,7 +2056,8 @@ pub fn copy_part(tab: &Tab, s: &mut Shared, page: Id, r: kurbo::Rect) {
     let (w, h) = ((b.width() * scale).round().max(1.) as u16, (b.height() * scale).round().max(1.) as u16);
     let paint = Paint { notes: !tab.hide_notes, layers: tab.layers.clone(), ..Default::default() };
     let t = s.service.painter.tile(&tab.doc, page, scale, b.x0 * scale, b.y0 * scale, w, h, &paint);
-    crate::platform::copy_picture(t.w, t.h, t.rgba);
+    s.clip = None;
+    s.copied_picture(t.w, t.h, t.rgba, (b.width(), b.height()));
     s.say("Copied as a picture.", false);
 }
 
@@ -2210,7 +2223,10 @@ fn writing(ui: &mut Ui, tab: &mut Tab, s: &mut Shared, pages: &[PageAt], p: &egu
     let mut end = matches!(out, Out::Done | Out::Next | Out::Back | Out::Cancel);
     if pressed && e.hold.is_none() {
         let r = at.out_rect(e.m.transform_rect_bbox(kurbo::Rect::new(-e.pad, -e.pad, e.width + e.pad, e.height + e.pad))).expand(3.);
-        end |= ui.input(|i| i.pointer.interact_pos()).is_some_and(|h| !r.contains(h));
+        end |= ui.input(|i| i.pointer.interact_pos()).is_some_and(|h| {
+            // A picture in the middle of the words is not one of them.
+            !r.contains(h) || matches!(e.what, What::Text(_)) && crate::content_edit::on_picture(tab, s, &at, h)
+        });
     }
     // A single key press can be refused, such as a letter in a number.
     if out == Out::Changed

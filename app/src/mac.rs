@@ -376,6 +376,28 @@ fn press(raw: &mut RawInput, c: Cmd, key: &str) {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Size {
+    w: f64,
+    h: f64,
+}
+// SAFETY: the same two numbers in the same order as the system's CGSize.
+unsafe impl objc2::Encode for Size {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+}
+/// How large the picture on the clipboard says it is, in points.
+pub fn clipboard_points() -> Option<(f64, f64)> {
+    // SAFETY: plain calls to classes that every program with a window has; nothing is kept but numbers.
+    unsafe {
+        let board: Option<Retained<AnyObject>> = msg_send![class!(NSPasteboard), generalPasteboard];
+        let new: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+        let image: Option<Retained<AnyObject>> = msg_send![new, initWithPasteboard: &*board?];
+        let s: Size = msg_send![&*image?, size];
+        (s.w >= 1. && s.h >= 1.).then_some((s.w, s.h))
+    }
+}
+
 type CfString = *const c_void;
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -424,5 +446,12 @@ mod tests {
         }
         // What the system keeps for itself.
         assert!(Cmd::all().all(|c| !matches!(c.key(), "Cmd+H" | "Cmd+M" | "Cmd+Alt+H")));
+    }
+    /// Asks the real clipboard, whatever is on it, and changes nothing.
+    #[test]
+    fn the_size_of_a_picture_can_be_asked() {
+        if let Some((w, h)) = super::clipboard_points() {
+            assert!(w >= 1. && h >= 1. && w.is_finite() && h.is_finite());
+        }
     }
 }

@@ -644,10 +644,36 @@ fn copy(app: &mut App) -> bool {
     }
 }
 
+/// Enough of a picture on the clipboard to know it again, and how large it is in points.
+pub struct Shot {
+    w: usize,
+    h: usize,
+    some: Vec<u8>,
+    size: (f64, f64),
+}
+impl Shot {
+    /// A few hundred of its dots. Other programs may change colors by a hair on the way.
+    fn dots(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
+        let n = w * h;
+        let one = |i: usize| px.get(i * 4..i * 4 + 4).map_or(0, |c| ((c[0] as u32 + c[1] as u32 + c[2] as u32) * c[3] as u32 / 765) as u8);
+        (0..400).map(|k| one(k * n / 400 + (k * 7919) % (n / 400 + 1))).collect()
+    }
+    fn is(&self, w: usize, h: usize, px: &[u8]) -> bool {
+        self.w == w && self.h == h && self.some.iter().zip(Self::dots(w, h, px)).filter(|(a, b)| a.abs_diff(*b) > 24).count() < 12
+    }
+}
+
 impl Shared {
+    /// Put a picture on the clipboard that is this large on the page, and remember it.
+    pub fn copied_picture(&mut self, w: usize, h: usize, px: Vec<u8>, size: (f64, f64)) {
+        self.clip_shot = Some(Shot { w, h, some: Shot::dots(w, h, &px), size });
+        self.clip_words.clear();
+        platform::copy_picture(w, h, px);
+    }
     /// Put words on the clipboard, and remember them to know our own things again.
     pub fn copied(&mut self, w: String) {
         self.clip_words = w.clone();
+        self.clip_shot = None;
         self.ctx.copy_text(w);
     }
 }
@@ -731,7 +757,8 @@ fn paste(app: &mut App) {
     });
     let own = match &p {
         Some(Pasted::Text(t)) => t.trim() == app.s.clip_words.trim(),
-        Some(_) => false,
+        // Our own picture comes back larger than it is, as it was made sharp for others.
+        Some(Pasted::Picture(w, h, px)) => app.s.clip_shot.as_ref().is_some_and(|c| c.is(*w, *h, px)),
         None => true,
     } || app.s.paste_at.is_some();
     if let Some(c) = app.s.clip.clone().filter(|_| own) {
@@ -764,9 +791,15 @@ fn paste(app: &mut App) {
         }
         Some(Pasted::Picture(w, h, px)) => {
             let Ok(pic) = papermoth_core::create::from_pixels(w as u32, h as u32, &px) else { return };
-            let (pw, ph) = pic.page_size(pic.page_ids()[0]);
+            let known = s.clip_shot.as_ref().filter(|c| c.is(w, h, &px)).map(|c| c.size).or_else(platform::clipboard_points);
+            let (pw, ph) = known.unwrap_or_else(|| pic.page_size(pic.page_ids()[0]));
+            // While the page itself is edited, it becomes a part of the page.
+            if s.edit_all && a.change {
+                return crate::content_edit::paste_picture(app, page, at, (pw, ph), w as u32, h as u32, px);
+            }
+            // As large as it is; smaller only when the page is.
             let crop = t.doc.crop_box(page);
-            let k = (crop.width() * 0.6 / pw).min(crop.height() * 0.6 / ph).min(1.);
+            let k = (crop.width() / pw).min(crop.height() / ph).min(1.);
             let r = kurbo::Rect::from_center_size(at, (pw * k, ph * k));
             crate::stamps::place_picture(t, s, page, r, &pic, "Picture");
         }
